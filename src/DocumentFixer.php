@@ -99,12 +99,12 @@ class DocumentFixer
 
     private function isApplied(Node $node, int $position): bool
     {
-        return $this->appliedFixers->contains($node) && isset($this->appliedFixers[$node][$position]);
+        return $this->appliedFixers->offsetExists($node) && isset($this->appliedFixers[$node][$position]);
     }
 
     private function markApplied(Node $node, int $position): void
     {
-        $applied = $this->appliedFixers->contains($node) ? $this->appliedFixers[$node] : [];
+        $applied = $this->appliedFixers->offsetExists($node) ? $this->appliedFixers[$node] : [];
         $applied[$position] = true;
         $this->appliedFixers[$node] = $applied;
     }
