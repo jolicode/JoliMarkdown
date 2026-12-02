@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace JoliMarkdown\Renderer\Inline;
 
 use JoliMarkdown\Renderer\AttributesTrait;
+use JoliMarkdown\Renderer\MarkdownEscaper;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Link;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
@@ -43,10 +44,14 @@ final class LinkRenderer implements NodeRendererInterface, ConfigurationAwareInt
             $attrs['href'] = $node->getUrl();
         }
 
+        $href = MarkdownEscaper::linkDestination(\is_string($attrs['href'] ?? null) ? $attrs['href'] : '');
+
         if (($title = $this->getNativeTitle($node)) !== null) {
-            $content = "[$alt]({$attrs['href']} \"{$title}\")";
+            $title = MarkdownEscaper::linkTitle($title);
+            $href = '' !== $href ? $href : '<>';
+            $content = "[$alt]({$href} \"{$title}\")";
         } else {
-            $content = "[$alt]({$attrs['href']})";
+            $content = "[$alt]({$href})";
         }
 
         return $this->addAttributes($node, $content);

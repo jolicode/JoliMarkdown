@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace JoliMarkdown\Renderer\Inline;
 
 use JoliMarkdown\Renderer\AttributesTrait;
+use JoliMarkdown\Renderer\MarkdownEscaper;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Image;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
@@ -48,13 +49,17 @@ final class ImageRenderer implements NodeRendererInterface, ConfigurationAwareIn
         $alt = preg_replace('/\<[^>]*alt="([^"]*)"[^>]*\>/', '$1', $alt);
         $attrs['alt'] = preg_replace('/\<[^>]*\>/', '', $alt ?? '');
 
-        if (($title = $this->getNativeTitle($node)) !== null) {
-            $attrs['title'] = $title;
+        $alt = MarkdownEscaper::linkLabel((string) $attrs['alt']);
+        $src = MarkdownEscaper::linkDestination($attrs['src']);
 
-            return $this->addAttributes($node, "![{$attrs['alt']}]({$attrs['src']} \"{$title}\")");
+        if (($title = $this->getNativeTitle($node)) !== null) {
+            $title = MarkdownEscaper::linkTitle($title);
+            $src = '' !== $src ? $src : '<>';
+
+            return $this->addAttributes($node, "![{$alt}]({$src} \"{$title}\")");
         }
 
-        return $this->addAttributes($node, "![{$attrs['alt']}]({$attrs['src']})");
+        return $this->addAttributes($node, "![{$alt}]({$src})");
     }
 
     public function setConfiguration(ConfigurationInterface $configuration): void
