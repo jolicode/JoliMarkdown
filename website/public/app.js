@@ -1,5 +1,4 @@
-import { diffWordsWithSpace } from "diff/lib/diff/word";
-import { structuredPatch } from "diff/lib/patch/create";
+import { diffWordsWithSpace, structuredPatch } from "diff";
 import createPhp from "./build/php-web.mjs";
 
 const form = document.getElementById("markdown_fixer");
