@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace JoliMarkdown\Renderer\Block;
 
 use JoliMarkdown\Renderer\AttributesTrait;
+use JoliMarkdown\Renderer\CodeDelimiter;
 use League\CommonMark\Extension\CommonMark\Node\Block\IndentedCode;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
@@ -30,12 +31,6 @@ final class IndentedCodeRenderer implements NodeRendererInterface
     {
         IndentedCode::assertInstanceOf($node);
 
-        $content = $node->getLiteral();
-
-        return $this->addAttributes($node, <<<TXT
-            ```
-            {$content}```
-
-            TXT);
+        return $this->addAttributes($node, CodeDelimiter::fencedBlock($node->getLiteral()));
     }
 }

@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace JoliMarkdown\Tests;
 
 use JoliMarkdown\MarkdownFixer;
+use League\CommonMark\CommonMarkConverter;
 use League\CommonMark\Environment\Environment;
 use League\CommonMark\Extension\Attributes\AttributesExtension;
 use League\CommonMark\Extension\CommonMark\CommonMarkCoreExtension;
@@ -97,6 +98,45 @@ final class MarkdownFixerTest extends TestCase
     public function testRenderer(string $inputMarkdown, string $expectedMarkdown, string $expectedHtml, string $testName): void
     {
         $this->assertConvertToHtml($expectedMarkdown, $expectedHtml, $testName);
+    }
+
+    /**
+     * Code contents containing backticks must not close their code block or
+     * code span early, which would turn inert code into live markdown or HTML.
+     */
+    #[DataProvider('codeDelimitersProvider')]
+    public function testCodeDelimitersKeepCodeInert(string $inputMarkdown, bool $sameHtml): void
+    {
+        $converter = new CommonMarkConverter();
+        $fixedMarkdown = $this->markdownFixer->fix($inputMarkdown);
+
+        static::assertSame($fixedMarkdown, $this->markdownFixer->fix($fixedMarkdown), 'The fixer must be idempotent');
+
+        $inputHtml = $converter->convert($inputMarkdown)->getContent();
+        $fixedHtml = $converter->convert($fixedMarkdown)->getContent();
+
+        static::assertStringNotContainsString('<img', $inputHtml);
+        static::assertStringNotContainsString('<img', $fixedHtml);
+
+        if ($sameHtml) {
+            static::assertSame($inputHtml, $fixedHtml);
+        }
+    }
+
+    public static function codeDelimitersProvider(): iterable
+    {
+        yield 'fenced code containing a fence' => ["````\n```\n<img src=x onerror=alert(1)>\n```\n````\n", true];
+        yield 'tilde fenced code containing a fence' => ["~~~\n````\n<img src=x onerror=alert(1)>\n````\n~~~\n", true];
+        yield 'indented code containing a fence' => ["    ```\n    <img src=x onerror=alert(1)>\n    ```\n", true];
+        yield 'fenced code in a blockquote' => ["> ````php\n> ```\n> <img src=x onerror=alert(1)>\n> ```\n> ````\n", true];
+        yield 'code span containing backticks' => ["a `` x` <img src=x onerror=alert(1)> `y `` b\n", true];
+        yield 'code span starting and ending with backticks' => ["a ``` ``<img src=x onerror=alert(1)>`` ``` b\n", true];
+        yield 'code span padded with spaces' => ["a `  <img src=x onerror=alert(1)>  ` b\n", true];
+        // the HTML converted to markdown differs by whitespace only (the line endings of the code)
+        yield 'html code containing backticks' => ["<p><code>x` &lt;img src=x onerror=alert(1)&gt; `y</code></p>\n", false];
+        yield 'html code containing a line ending' => ["<p><code>x\n&lt;div&gt;&lt;img src=x onerror=alert(1)&gt;</code></p>\n", false];
+        yield 'html pre containing a fence' => ["<pre><code>```\n&lt;img src=x onerror=alert(1)&gt;\n```</code></pre>\n", false];
+        yield 'html pre with a backtick in its language' => ["<pre><code class=\"language-a`b\">```\n&lt;img src=x onerror=alert(1)&gt;\n```</code></pre>\n", false];
     }
 
     public static function dataProvider(): iterable
