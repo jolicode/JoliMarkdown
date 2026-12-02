@@ -60,6 +60,21 @@ $fixedMarkdown = $markdownFixer->fix($markdown);
 - `prefer_asterisk_over_underscore`: a boolean to indicate whether to prefer `*` over `_` for emphasis. Defaults to `true`.
 - `unordered_list_marker`: a string to use as the marker for unordered lists. Defaults to `-`.
 
+### Nesting depth
+
+Deeply nested input (for instance thousands of `>` in a row) makes the parser and the fixer recurse as deep as the input goes, until the PHP process crashes. League CommonMark bounds this with its `max_nesting_level` option, which is unlimited by default.
+
+When `MarkdownFixer` is created without an environment, it sets `max_nesting_level` to `100` (`MarkdownFixer::DEFAULT_MAX_NESTING_LEVEL`). When you pass your own `Environment`, set it yourself, in particular if the fixer processes untrusted input:
+
+```php
+$markdownFixer = new MarkdownFixer(new Environment([
+    'max_nesting_level' => 100,
+    'joli_markdown' => [
+        // ...
+    ],
+]));
+```
+
 ## Tests
 
 Tests are located under the `tests` directory and are written using [PHPUnit](https://phpunit.de/):

@@ -28,6 +28,13 @@ use Psr\Log\NullLogger;
 
 class MarkdownFixer
 {
+    /**
+     * Maximum nesting depth used when no environment is given. Deeply nested
+     * input (e.g. thousands of ">" in a row) otherwise leads to unbounded
+     * recursion, which crashes the PHP process.
+     */
+    public const DEFAULT_MAX_NESTING_LEVEL = 100;
+
     private readonly MarkdownParser $markdownParser;
     private readonly DocumentFixer $documentFixer;
     private readonly MarkdownRenderer $markdownRenderer;
@@ -37,7 +44,9 @@ class MarkdownFixer
         ?LoggerInterface $logger = null,
     ) {
         if (null === $environment) {
-            $environment = new Environment();
+            $environment = new Environment([
+                'max_nesting_level' => self::DEFAULT_MAX_NESTING_LEVEL,
+            ]);
         }
 
         $environment->addExtension(new MarkdownRendererExtension());

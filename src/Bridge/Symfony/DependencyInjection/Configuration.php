@@ -11,6 +11,7 @@
 
 namespace JoliMarkdown\Bridge\Symfony\DependencyInjection;
 
+use JoliMarkdown\MarkdownFixer;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 
@@ -34,9 +35,13 @@ class Configuration implements ConfigurationInterface
                     ->cannotBeEmpty()
                 ->end()
                 ->arrayNode('internal_domains')
-                    ->scalarPrototype()
+                    ->scalarPrototype()->end()
                 ->end()
-            ->end()
+                ->integerNode('max_nesting_level')
+                    ->info('Maximum nesting depth of Markdown blocks and inlines, passed to League CommonMark. Bounds the recursion on deeply nested input.')
+                    ->defaultValue(MarkdownFixer::DEFAULT_MAX_NESTING_LEVEL)
+                    ->min(1)
+                ->end()
         ;
 
         return $treeBuilder;
