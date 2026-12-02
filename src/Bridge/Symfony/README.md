@@ -72,3 +72,24 @@ class Article
     public string $markdownBody;
 }
 ```
+
+The validator runs the fixer on the value, and the time this takes grows with the size of the Markdown. When the value comes from users (a public form, an API), limit its size before it reaches the fixer. Symfony runs all the constraints of a property even when one of them fails, so wrap them in `Sequentially`, for the `Markdown` constraint to be skipped when the value is too long:
+
+```php
+<?php
+// src/Entity/Article.php
+
+use JoliMarkdown\Bridge\Symfony\Validator\Markdown;
+use Symfony\Component\Validator\Constraints as Assert;
+
+class Article
+{
+    #[Assert\Sequentially([
+        new Assert\Length(max: 50000),
+        new Markdown(),
+    ])]
+    public string $markdownBody;
+}
+```
+
+Choose the maximum length according to your content: a document of 50,000 characters is usually fixed in less than a second.

@@ -41,6 +41,15 @@ use Psr\Log\LoggerInterface;
 class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 {
     private const BLOCK_TAGS = ['blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'ol', 'p', 'pre', 'ul'];
+
+    /**
+     * How many times closes() may fail, for an html block, on HTML that
+     * HtmlTagTracker reports as maybe closed. Past this, the block is
+     * considered not closed, which bounds the time spent on HTML closed by
+     * libxml but never identical to its serialization (unquoted attributes,
+     * for instance): each attempt reparses the whole accumulated HTML.
+     */
+    private const MAX_CLOSING_ATTEMPTS = 20;
     /**
      * The markdown blocks found between the tags of the html block being
      * fixed, indexed by the placeholder that replaces them in its literal.
@@ -80,41 +89,13 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      */
     protected function applyReplacementNodes(iterable $nodes, array $replacements): void
     {
-        foreach ($nodes as $node) {
-            $this->applyReplacementNodes($node->children(), $replacements);
+        $keyLengths = [];
 
-            if ($node instanceof StringContainerInterface) {
-                // there might be a string in it
-                $newNodes = [$node];
-
-                foreach ($replacements as $key => $replacement) {
-                    if ('' !== $key) {
-                        foreach ($newNodes as $newNodeKey => $newNode) {
-                            if ($newNode instanceof StringContainerInterface) {
-                                $exploded = explode($key, $newNode->getLiteral());
-
-                                if (2 === \count($exploded)) {
-                                    if ($newNode instanceof FencedCode) {
-                                        $newNode->setLiteral(str_replace($key, '', $newNode->getLiteral()));
-                                    } else {
-                                        $className = $newNode::class;
-                                        $newNodes = [...\array_slice($newNodes, 0, $newNodeKey), new $className($exploded[0]), $replacement, new $className($exploded[1]), ...\array_slice($newNodes, $newNodeKey + 1)];
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (\count($newNodes) > 1) {
-                    foreach ($newNodes as $newNode) {
-                        $node->insertBefore($newNode);
-                    }
-
-                    $node->detach();
-                }
-            }
+        foreach (array_keys($replacements) as $key) {
+            $keyLengths[\strlen((string) $key)] = true;
         }
+
+        $this->applyFoundReplacementNodes($nodes, $replacements, array_flip(array_keys($replacements)), array_keys($keyLengths));
     }
 
     /**
@@ -209,9 +190,11 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                 }
             } elseif ('span' === $element->tagName) {
                 $nodes = [];
+                // DOMNodeList::$length counts the nodes each time it is read
+                $lastKey = $element->childNodes->length - 1;
 
                 foreach ($element->childNodes as $key => $child) {
-                    $childNode = $this->buildNodeFromDomElement($child, 0 === $key, $key === $element->childNodes->length - 1);
+                    $childNode = $this->buildNodeFromDomElement($child, 0 === $key, $key === $lastKey);
 
                     if ($childNode instanceof Node) {
                         $nodes[] = $childNode;
@@ -237,6 +220,8 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                     $data->type = 'ul' === $element->tagName ? ListBlock::TYPE_BULLET : ListBlock::TYPE_ORDERED;
                     $node = new ListBlock($data);
                     $node->data['attributes'] = $attributes;
+                    // DOMNodeList::$length counts the nodes each time it is read
+                    $lastKey = $element->childNodes->length - 1;
 
                     foreach ($element->childNodes as $child) {
                         if ($child instanceof \DOMElement && 'li' === $child->tagName) {
@@ -246,7 +231,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                                 $childNode = $this->buildNodeFromDomElement(
                                     element: $grandChild,
                                     allowLtrim: 0 === $key,
-                                    allowRtrim: $key === $element->childNodes->length - 1
+                                    allowRtrim: $key === $lastKey
                                 );
                                 $this->appendChildNodes($listItem, $childNode);
                             }
@@ -375,6 +360,8 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     protected function buildBlockWrapper(\DOMElement $element, array $attributes): array
     {
         $childNodes = [];
+        // DOMNodeList::$length counts the nodes each time it is read
+        $lastKey = $element->childNodes->length - 1;
 
         foreach ($element->childNodes as $key => $child) {
             if ($child instanceof \DOMText) {
@@ -393,7 +380,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             $childNode = $this->buildNodeFromDomElement(
                 element: $child,
                 allowLtrim: 0 === $key,
-                allowRtrim: $key === $element->childNodes->length - 1,
+                allowRtrim: $key === $lastKey,
                 // a nested div without attributes is useless, so only keep its children
                 canConvertStyledDiv: !($child instanceof \DOMElement && 'div' === $child->tagName),
             );
@@ -491,12 +478,14 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     protected function buildChildElementsAsChildNodes(\DOMNode $element, bool $canConvertStyledDiv = true): array
     {
         $childNodes = [];
+        // DOMNodeList::$length counts the nodes each time it is read
+        $lastKey = $element->childNodes->length - 1;
 
         foreach ($element->childNodes as $key => $child) {
             $childNode = $this->buildNodeFromDomElement(
                 element: $child,
                 allowLtrim: 0 === $key,
-                allowRtrim: $key === $element->childNodes->length - 1,
+                allowRtrim: $key === $lastKey,
                 canConvertStyledDiv: $canConvertStyledDiv,
             );
 
@@ -652,13 +641,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      */
     protected function closes(array $literal): bool
     {
-        $literal = array_map(function (string $line): string {
-            $line = preg_replace('/(?:<\s+)/', '<', $line);
-            $line = preg_replace('/(?:\s+>)/', '>', (string) $line);
-            $line = preg_replace('/(?:\s+\/>)/', '/>', (string) $line);
-
-            return (string) $line;
-        }, $literal);
+        $literal = array_map($this->normalizeTagSpaces(...), $literal);
 
         $literalString = implode('', $literal);
 
@@ -676,6 +659,131 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                 $documentElement->ownerDocument->saveXML($documentElement) === '<div>' . $literalString . '</div>'
                 || $documentElement->ownerDocument->saveHTML($documentElement) === '<div>' . $literalString . '</div>'
             );
+    }
+
+    /**
+     * Removes the spaces that closes() ignores around the tag delimiters.
+     */
+    protected function normalizeTagSpaces(string $line): string
+    {
+        $line = preg_replace('/(?:<\s+)/', '<', $line);
+        $line = preg_replace('/(?:\s+>)/', '>', (string) $line);
+        $line = preg_replace('/(?:\s+\/>)/', '/>', (string) $line);
+
+        return (string) $line;
+    }
+
+    /**
+     * Appends a chunk to the literal of the html being closed, and to the
+     * tracker that follows its elements.
+     *
+     * @param string[] $literal
+     */
+    protected function appendToLiteral(array &$literal, string $chunk, HtmlTagTracker $tracker): void
+    {
+        $literal[] = $chunk;
+        $tracker->append($this->normalizeTagSpaces($chunk));
+    }
+
+    /**
+     * Whether the literal closes the html it opens, like closes(), but
+     * reparsing it only when the tracker tells it may be closed, and at most
+     * MAX_CLOSING_ATTEMPTS times for the same html: called once for each
+     * node appended to the literal, closes() alone costs a time quadratic in
+     * the size of the html.
+     *
+     * @param string[] $literal
+     */
+    protected function closesTracked(array $literal, HtmlTagTracker $tracker, int &$attempts): bool
+    {
+        if ($attempts >= self::MAX_CLOSING_ATTEMPTS || !$tracker->mayBeClosed()) {
+            return false;
+        }
+
+        ++$attempts;
+
+        return $this->closes($literal);
+    }
+
+    /**
+     * @param iterable<Node>      $nodes
+     * @param array<string, Node> $replacements
+     * @param array<string, int>  $keyPositions the position of each key in $replacements
+     * @param int[]               $keyLengths
+     */
+    private function applyFoundReplacementNodes(iterable $nodes, array $replacements, array $keyPositions, array $keyLengths): void
+    {
+        foreach ($nodes as $node) {
+            $this->applyFoundReplacementNodes($node->children(), $replacements, $keyPositions, $keyLengths);
+
+            if ($node instanceof StringContainerInterface) {
+                // there might be a string in it
+                $newNodes = [$node];
+
+                // only the replacements whose key is in the string matter:
+                // looking for each key in each string is quadratic
+                foreach ($this->findReplacements($node->getLiteral(), $replacements, $keyPositions, $keyLengths) as $key => $replacement) {
+                    if ('' !== $key) {
+                        foreach ($newNodes as $newNodeKey => $newNode) {
+                            if ($newNode instanceof StringContainerInterface) {
+                                $exploded = explode($key, $newNode->getLiteral());
+
+                                if (2 === \count($exploded)) {
+                                    if ($newNode instanceof FencedCode) {
+                                        $newNode->setLiteral(str_replace($key, '', $newNode->getLiteral()));
+                                    } else {
+                                        $className = $newNode::class;
+                                        $newNodes = [...\array_slice($newNodes, 0, $newNodeKey), new $className($exploded[0]), $replacement, new $className($exploded[1]), ...\array_slice($newNodes, $newNodeKey + 1)];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (\count($newNodes) > 1) {
+                    foreach ($newNodes as $newNode) {
+                        $node->insertBefore($newNode);
+                    }
+
+                    $node->detach();
+                }
+            }
+        }
+    }
+
+    /**
+     * The replacements whose key appears in the text, in their order.
+     *
+     * @param array<string, Node> $replacements
+     * @param array<string, int>  $keyPositions
+     * @param int[]               $keyLengths
+     *
+     * @return array<string, Node>
+     */
+    private function findReplacements(string $text, array $replacements, array $keyPositions, array $keyLengths): array
+    {
+        $found = [];
+        $textLength = \strlen($text);
+
+        foreach ($keyLengths as $keyLength) {
+            for ($i = 0; $i + $keyLength <= $textLength; ++$i) {
+                $candidate = substr($text, $i, $keyLength);
+
+                if (isset($keyPositions[$candidate])) {
+                    $found[$keyPositions[$candidate]] = $candidate;
+                }
+            }
+        }
+
+        ksort($found);
+        $result = [];
+
+        foreach ($found as $key) {
+            $result[$key] = $replacements[$key];
+        }
+
+        return $result;
     }
 
     /**
@@ -715,20 +823,23 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         $nodesReplacements = [];
         $currentNode = $node;
         $isClosed = false;
+        $tracker = new HtmlTagTracker();
+        $tracker->append($this->normalizeTagSpaces($literal[0]));
+        $attempts = 0;
 
         while (!$isClosed && ($currentNode = $currentNode->next())) {
             if ($currentNode instanceof AbstractBlock) {
                 if ($currentNode instanceof HtmlBlock) {
-                    $literal[] = $currentNode->getLiteral();
+                    $this->appendToLiteral($literal, $currentNode->getLiteral(), $tracker);
                     $closingNodes[] = $currentNode;
 
-                    if ($this->closes($literal)) {
+                    if ($this->closesTracked($literal, $tracker, $attempts)) {
                         $isClosed = true;
                     }
                 } else {
                     $key = uniqid();
                     $nodesReplacements[$key] = $currentNode;
-                    $literal[] = $key;
+                    $this->appendToLiteral($literal, $key, $tracker);
                 }
             }
         }

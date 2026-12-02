@@ -81,23 +81,26 @@ class HtmlInlineFixer extends HtmlBlockFixer
         $nodesReplacements = [];
         $currentNode = $node;
         $isClosed = false;
+        $tracker = new HtmlTagTracker();
+        $tracker->append($this->normalizeTagSpaces($literal[0]));
+        $attempts = 0;
 
         while (!$isClosed && ($currentNode = $currentNode->next())) {
             if ($currentNode instanceof AbstractInline) {
                 if ($currentNode instanceof HtmlInline) {
-                    $literal[] = $currentNode->getLiteral();
+                    $this->appendToLiteral($literal, $currentNode->getLiteral(), $tracker);
                     $closingNodes[] = $currentNode;
 
-                    if ($this->closes($literal)) {
+                    if ($this->closesTracked($literal, $tracker, $attempts)) {
                         $isClosed = true;
                     }
                 } elseif ($currentNode instanceof Text) {
-                    $literal[] = htmlspecialchars($currentNode->getLiteral(), \ENT_NOQUOTES);
+                    $this->appendToLiteral($literal, htmlspecialchars($currentNode->getLiteral(), \ENT_NOQUOTES), $tracker);
                     $closingNodes[] = $currentNode;
                 } else {
                     $key = uniqid();
                     $nodesReplacements[$key] = $currentNode;
-                    $literal[] = $key;
+                    $this->appendToLiteral($literal, $key, $tracker);
                 }
             }
         }
