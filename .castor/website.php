@@ -25,6 +25,10 @@ use function Castor\run;
 use function PhpWasm\build as build_wasm;
 use function PhpWasm\run_code;
 
+// Third-party code fetched at build time, pinned to exact versions
+const OSS_THEME_COMMIT = '59f6b56e732dcbe01785eac3adcff58f8d32771d';
+const TAILWINDCSS_VERSION = '3.4.19';
+
 /**
  * @param list<string> $set
  */
@@ -55,13 +59,15 @@ function build(
 
     build_wasm([$stack], $set);
 
-    $footer = http_request('GET', 'https://raw.githubusercontent.com/jolicode/oss-theme/refs/heads/main/snippet-joli-footer.html')->getContent();
+    // Pinned to a commit, so that a change in jolicode/oss-theme only reaches
+    // the website once reviewed here. To upgrade, update the commit hash.
+    $footer = http_request('GET', \sprintf('https://raw.githubusercontent.com/jolicode/oss-theme/%s/snippet-joli-footer.html', OSS_THEME_COMMIT))->getContent();
     fs()->dumpFile($root . '/website/public/build/joli-footer.html', strtr($footer, [
         '#GITHUB_REPO' => 'jolicode/JoliMarkdown',
         '<!-- #SUBTITLE -->' => 'JoliMarkdown is licensed under <a href="https://github.com/jolicode/JoliMarkdown/blob/main/LICENSE.md" target="_blank" rel="noreferrer noopener" class="jf-link">MIT license</a>. Read more about it on <a href="https://jolicode.com/blog/introducing-jolimarkdown-an-attempt-to-make-markdown-content-more-robust-and-rigorous" target="_blank" rel="noreferrer noopener" class="jf-link">our blog</a>.',
     ]));
 
-    run("npx --yes tailwindcss@3 -i website/app.css -o website/public/build/app.css --content 'website/public/*.{html,js}' --minify");
+    run('npx --yes tailwindcss@' . TAILWINDCSS_VERSION . " -i website/app.css -o website/public/build/app.css --content 'website/public/*.{html,js}' --minify");
 
     // Runs the fixer from node, in the build for the web: checks the binary, the embed and the autoload
     $output = run_code($stack, 'require "/app/fix.php";', json_encode([

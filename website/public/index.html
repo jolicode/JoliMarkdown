@@ -10,11 +10,19 @@
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Onest:wght@400;500;600;700&display=swap">
         <link rel="stylesheet" href="build/app.css">
+        <!--
+            "diff" is the ES module shipped in the npm package (not a CDN-generated build), so its
+            content never changes. The integrity hash is checked by the browser: if the CDN serves
+            anything else, the module is not loaded. To upgrade, change the version in the URL and
+            compute the new hash: curl -s <url> | openssl dgst -sha384 -binary | openssl base64 -A
+        -->
         <script type="importmap">
             {
                 "imports": {
-                    "diff/lib/diff/word": "https://cdn.jsdelivr.net/npm/diff@5.2.0/lib/diff/word.js/+esm",
-                    "diff/lib/patch/create":"https://cdn.jsdelivr.net/npm/diff@5.2.0/lib/patch/create.js/+esm"
+                    "diff": "https://cdn.jsdelivr.net/npm/diff@5.2.0/lib/index.mjs"
+                },
+                "integrity": {
+                    "https://cdn.jsdelivr.net/npm/diff@5.2.0/lib/index.mjs": "sha384-etct9D2/nWkJ5iWR0JteenDwBXWrj17hzMU4tz9zBhHyJqvXtHfuX9VAZGkWpsPx"
                 }
             }
         </script>
