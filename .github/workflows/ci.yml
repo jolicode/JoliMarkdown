@@ -8,6 +8,9 @@ name: Continuous Integration
         branches:
             - main
 
+permissions:
+    contents: read
+
 jobs:
     ci:
         name: Run the tests suite (PHP ${{ matrix.php-versions }}, ${{ matrix.dependencies }} deps)
@@ -27,15 +30,17 @@ jobs:
                       dependencies: "lowest"
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: Setup PHP
-              uses: shivammathur/setup-php@v2
+              uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
               with:
                   php-version: "${{ matrix.php-versions }}"
 
             - name: Setup Castor
-              uses: castor-php/setup-castor@v1.1.0
+              uses: castor-php/setup-castor@2a495b8c91f00be6768ad8a040ba8634c797d386 # v1.1.0
 
             - name: Validate composer.json and composer.lock
               run: composer validate --strict
@@ -64,15 +69,17 @@ jobs:
 
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: Setup PHP
-              uses: shivammathur/setup-php@v2
+              uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
               with:
                   php-version: 8.3
 
             - name: Setup Castor
-              uses: castor-php/setup-castor@v1.1.0
+              uses: castor-php/setup-castor@2a495b8c91f00be6768ad8a040ba8634c797d386 # v1.1.0
 
             - name: Install dependencies
               run: castor install
