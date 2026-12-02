@@ -22,9 +22,6 @@ trait AttributesTrait
 {
     private function renderAttributes(Node $node): string
     {
-        $attributes = $node->data->get('attributes');
-        $result = '';
-
         // These attributes are rendered with the native markdown syntax of
         // links and images, so they must not be repeated in the attributes
         // block of these nodes. Other nodes keep them as regular attributes.
@@ -32,29 +29,7 @@ trait AttributesTrait
             ? ['alt', 'href', 'src', 'title']
             : [];
 
-        foreach ($attributes as $key => $value) {
-            if ('class' === $key) {
-                if ('' !== trim((string) $value)) {
-                    $result .= implode('', array_unique(array_filter(array_map(static fn ($class) => ' .' . trim($class), explode(' ', (string) $value)))));
-                }
-            } elseif ('id' === $key) {
-                if ('' !== trim((string) $value)) {
-                    $result .= ' #' . $value;
-                }
-            } elseif (!\in_array($key, $nativeAttributes, true)) {
-                if ('' !== $value) {
-                    if (\is_array($value)) {
-                        $value = implode(' ', array_unique($value));
-                    }
-
-                    $result .= " {$key}=\"{$value}\"";
-                } else {
-                    $result .= " {$key}=true";
-                }
-            }
-        }
-
-        return '' !== $result ? '{' . trim($result) . '}' : '';
+        return MarkdownEscaper::attributes((array) $node->data->get('attributes'), $nativeAttributes);
     }
 
     /**

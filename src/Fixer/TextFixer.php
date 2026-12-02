@@ -40,12 +40,14 @@ class TextFixer extends AbstractFixer implements FixerInterface
                 '/</u',
                 '/>/u',
                 '/\\\\/',
+                '/([\[\]])/',
             ], [
                 '&amp;',
                 '&nbsp;',
                 '&lt;',
                 '&gt;',
                 '\\\\\\\\',
+                '\\\\$1',
             ], $node->getLiteral());
 
             if ($literal !== $node->getLiteral() && null !== $literal) {
