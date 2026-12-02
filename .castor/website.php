@@ -69,7 +69,8 @@ function build(
         'options' => ['unorderedListMarker' => '-', 'preferAsteriskOverUnderscore' => true, 'internalDomains' => []],
     ]));
 
-    if ('- a' !== trim($output)) {
+    $result = json_decode($output, true);
+    if ('- a' !== trim($result['markdown'] ?? '') || "<ul>\n<li>a</li>\n</ul>" !== trim($result['htmlAfter'] ?? '')) {
         throw new \RuntimeException(\sprintf('The fixer does not work in the WASM build, it gave: "%s".', $output));
     }
 

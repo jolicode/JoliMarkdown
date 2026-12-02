@@ -8,26 +8,41 @@ const editor = document.getElementById("markdown_fixer_editor");
 const source = document.getElementById("markdown_fixer_source");
 const result = document.getElementById("markdown_fixer_result");
 const diff = document.getElementById("markdown_fixer_diff");
-const summary = document.getElementById("markdown_fixer_summary");
+const htmlBefore = document.getElementById("markdown_fixer_html_before");
+const html = document.getElementById("markdown_fixer_html");
+const htmlDiff = document.getElementById("markdown_fixer_html_diff");
 const copy = document.getElementById("markdown_fixer_copy");
+const htmlCopy = document.getElementById("markdown_fixer_html_copy");
 const status = document.getElementById("php_status");
+
+// The Markdown column and the HTML column: each has its summary and its diff
+const views = {
+    markdown: { summary: document.getElementById("markdown_fixer_summary"), prefix: "", diff },
+    html: { summary: document.getElementById("markdown_fixer_html_summary"), prefix: "HTML: ", diff: htmlDiff },
+};
 
 copyOnClick(document.getElementById("composer_copy"), () => "composer require jolicode/jolimarkdown");
 copyOnClick(copy, () => result.value);
+// The HTML of the open tab, the fixed one for the diff
+copyOnClick(htmlCopy, () => (htmlBefore.classList.contains("hidden") ? html : htmlBefore).value);
 
-for (const tab of document.querySelectorAll("[role=tab]")) {
-    tab.addEventListener("click", () => {
-        for (const other of document.querySelectorAll("[role=tab]")) {
-            const selected = other === tab;
-            other.setAttribute("aria-selected", selected);
-            document.getElementById(other.getAttribute("aria-controls")).classList.toggle("hidden", !selected);
-        }
-    });
+for (const tablist of document.querySelectorAll("[role=tablist]")) {
+    const tabs = tablist.querySelectorAll("[role=tab]");
+    for (const tab of tabs) {
+        tab.addEventListener("click", () => {
+            for (const other of tabs) {
+                const selected = other === tab;
+                other.setAttribute("aria-selected", selected);
+                document.getElementById(other.getAttribute("aria-controls")).classList.toggle("hidden", !selected);
+            }
+        });
+    }
 }
 
 const php = await createPhp().catch((error) => {
     setStatus("error", "PHP failed to load");
-    summary.textContent = "PHP failed to load";
+    setSummary(views.markdown, "PHP failed to load");
+    setSummary(views.html, "PHP failed to load");
     showMessage(`${error}`, true);
     throw error;
 });
@@ -49,6 +64,10 @@ function setStatus(state, label) {
     status.querySelector("[data-label]").textContent = label;
 }
 
+function setSummary(target, ...nodes) {
+    target.summary.replaceChildren(target.prefix, ...nodes);
+}
+
 async function runFixer(markdown) {
     const { exitCode, stdout, stderr } = await php.runFile("/app/fix.php", {
         stdin: JSON.stringify({
@@ -61,7 +80,15 @@ async function runFixer(markdown) {
         }),
     });
 
-    return exitCode === 0 ? { output: stdout } : { error: (stderr || stdout).trim() };
+    if (exitCode !== 0) {
+        return { error: (stderr || stdout).trim() };
+    }
+
+    try {
+        return { output: JSON.parse(stdout) };
+    } catch {
+        return { error: stdout.trim() };
+    }
 }
 
 function patchOf(before, after) {
@@ -80,9 +107,9 @@ function patchOf(before, after) {
 
 async function fix() {
     if (!editor.value.trim()) {
-        result.value = "";
-        copy.disabled = true;
-        summary.textContent = "Nothing to fix yet";
+        clearOutputs();
+        setSummary(views.markdown, "Nothing to fix yet");
+        setSummary(views.html, "nothing to render yet");
         showMessage("Paste some Markdown on the left, or pick an example above.");
 
         return;
@@ -90,33 +117,38 @@ async function fix() {
 
     const { output, error } = await runFixer(editor.value);
     if (error !== undefined) {
-        result.value = "";
-        copy.disabled = true;
-        summary.textContent = "The fixer failed";
+        clearOutputs();
+        setSummary(views.markdown, "The fixer failed");
+        setSummary(views.html, "the fixer failed");
         showMessage(error || "The fixer stopped without an error message.", true);
 
         return;
     }
 
-    result.value = output;
-    copy.disabled = false;
-    renderDiff(patchOf(editor.value, output));
+    result.value = output.markdown;
+    htmlBefore.value = output.htmlBefore;
+    html.value = output.htmlAfter;
+    copy.disabled = htmlCopy.disabled = false;
+    renderDiff(views.markdown, patchOf(editor.value, output.markdown), "Nothing to fix", "This Markdown is already clean: the fixer left it as is.");
+    renderDiff(views.html, patchOf(output.htmlBefore, output.htmlAfter), "unchanged", "The fixed Markdown renders to the same HTML as yours.");
 }
 
-function renderDiff({ hunks, changes, added, removed }) {
+function clearOutputs() {
+    result.value = htmlBefore.value = html.value = "";
+    copy.disabled = htmlCopy.disabled = true;
+}
+
+function renderDiff(target, { hunks, changes, added, removed }, emptySummary, emptyMessage) {
     if (hunks.length === 0) {
-        summary.textContent = "Nothing to fix";
-        showMessage("This Markdown is already clean: the fixer left it as is.");
+        setSummary(target, emptySummary);
+        target.diff.replaceChildren(message(emptyMessage));
 
         return;
     }
 
-    summary.replaceChildren(
-        `${changes} ${changes > 1 ? "changes" : "change"} `,
-        counts(added, removed),
-    );
+    setSummary(target, `${changes} ${changes > 1 ? "changes" : "change"} `, counts(added, removed));
 
-    diff.replaceChildren(...hunks.flatMap((hunk) => {
+    target.diff.replaceChildren(...hunks.flatMap((hunk) => {
         let oldLine = hunk.oldStart;
         let newLine = hunk.newStart;
         const marks = wordMarks(hunk.lines);
@@ -171,8 +203,14 @@ function wordMarks(lines) {
     return marks;
 }
 
+// The same message in both diffs
 function showMessage(text, isError = false) {
-    diff.replaceChildren(element("p", isError ? "diff-message is-error" : "diff-message", text));
+    diff.replaceChildren(message(text, isError));
+    htmlDiff.replaceChildren(message(text, isError));
+}
+
+function message(text, isError = false) {
+    return element("p", isError ? "diff-message is-error" : "diff-message", text);
 }
 
 function counts(added, removed) {
