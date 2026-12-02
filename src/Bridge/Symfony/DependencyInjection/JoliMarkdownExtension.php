@@ -33,8 +33,14 @@ class JoliMarkdownExtension extends Extension
     {
         $loader->load('joli_markdown.php');
 
+        // max_nesting_level is a League CommonMark core option, not a
+        // joli_markdown one: it lives at the root of the environment config.
+        $maxNestingLevel = $config['max_nesting_level'];
+        unset($config['max_nesting_level']);
+
         $environmentDefinition = $container->getDefinition('joli_markdown.environment');
         $environmentDefinition->replaceArgument(0, [
+            'max_nesting_level' => $maxNestingLevel,
             'joli_markdown' => $config,
         ]);
     }

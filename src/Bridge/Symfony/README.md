@@ -25,6 +25,10 @@ joli_markdown:
     internal_domains: ['example.com']
     prefer_asterisk_over_underscore: true
     unordered_list_marker: '-'
+    # Maximum nesting depth of Markdown blocks and inlines (League CommonMark
+    # "max_nesting_level" option). Bounds the recursion on deeply nested input,
+    # which would otherwise crash the PHP process. Defaults to 100.
+    max_nesting_level: 100
 ```
 
 ## Usage
