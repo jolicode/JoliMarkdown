@@ -25,6 +25,8 @@ Some paragraph here with an image ![description](/image.png) inside.
 
 If you are using Symfony, you may want to read the [documentation for the associated bundle](src/Bridge/Symfony/README.md).
 
+The time taken to fix a document grows with its size. If you fix Markdown that comes from users (a form, an API), limit its size before calling `fix()`, for instance with a `Length` constraint checked before the `Markdown` constraint of the bundle, as [its documentation](src/Bridge/Symfony/README.md#markdown-validator) shows.
+
 ## Installation
 
 ```
