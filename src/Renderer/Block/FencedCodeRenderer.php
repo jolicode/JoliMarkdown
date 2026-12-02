@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace JoliMarkdown\Renderer\Block;
 
 use JoliMarkdown\Renderer\AttributesTrait;
+use JoliMarkdown\Renderer\CodeDelimiter;
 use League\CommonMark\Extension\CommonMark\Node\Block\FencedCode;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
@@ -33,22 +34,12 @@ final class FencedCodeRenderer implements NodeRendererInterface
         $attrs = $node->data->getData('attributes');
 
         $infoWords = $node->getInfoWords();
-        $language = null;
+        $language = '';
         if (0 !== \count($infoWords) && '' !== $infoWords[0]) {
             $attrs->append('class', 'language-' . $infoWords[0]);
             $language = $infoWords[0];
         }
 
-        $content = $node->getLiteral();
-
-        if (!str_ends_with($content, "\n")) {
-            $content .= "\n";
-        }
-
-        return $this->addAttributes($node, <<<TXT
-            ```{$language}
-            {$content}```
-
-            TXT);
+        return $this->addAttributes($node, CodeDelimiter::fencedBlock($node->getLiteral(), $language));
     }
 }

@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace JoliMarkdown\Renderer\Inline;
 
 use JoliMarkdown\Renderer\AttributesTrait;
+use JoliMarkdown\Renderer\CodeDelimiter;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Code;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
@@ -30,8 +31,6 @@ final class CodeRenderer implements NodeRendererInterface
     {
         Code::assertInstanceOf($node);
 
-        $content = $node->getLiteral();
-
-        return $this->addAttributes($node, "`$content`");
+        return $this->addAttributes($node, CodeDelimiter::span($node->getLiteral()));
     }
 }
