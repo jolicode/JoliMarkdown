@@ -37,7 +37,8 @@ final class NewlineRenderer implements NodeRendererInterface, ConfigurationAware
         Newline::assertInstanceOf($node);
 
         if (Newline::HARDBREAK === $node->getType()) {
-            return "\n";
+            // without its backslash, it would be a soft break
+            return "\\\n";
         }
 
         return $this->config->get('renderer/soft_break');

@@ -56,8 +56,8 @@ class HtmlInlineFixer extends HtmlBlockFixer
      */
     private function fixHtmlInline(HtmlInline $node): ?iterable
     {
-        if (null === $node->parent()) {
-            // the node has been removed
+        if (null === $node->parent() || $this->isKeptAsIs($node)) {
+            // the node has been removed, or belongs to HTML kept as is
             return null;
         }
 
@@ -110,11 +110,17 @@ class HtmlInlineFixer extends HtmlBlockFixer
             $this->logger->info(\sprintf('<%s> tag is NOT closed', $matches[1]));
         }
 
-        $fixedNodes = $this->fixAndReplace(
-            $literal,
-            nodes: $closingNodes,
-            separator: ''
-        );
+        $this->nodesReplacements = $nodesReplacements;
+
+        try {
+            $fixedNodes = $this->fixAndReplace(
+                $literal,
+                nodes: $closingNodes,
+                separator: ''
+            );
+        } finally {
+            $this->nodesReplacements = [];
+        }
 
         if (null !== $fixedNodes) {
             // the parts of the split nodes go through the fixers that follow

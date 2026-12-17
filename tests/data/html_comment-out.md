@@ -1,5 +1,6 @@
 {style="text-align:center;"}
 ![Example](https://example.com/image.jpg)
+
 <!-- Some <strong>comment</strong> here -->
 
 Some paragraph <!-- with a comment -->

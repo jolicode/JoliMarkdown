@@ -1,0 +1,1 @@
+<span class="c"><h1 title="&#91;"><img src=x onerror=alert(1)></h1></span>

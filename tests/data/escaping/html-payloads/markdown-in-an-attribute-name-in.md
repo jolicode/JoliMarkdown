@@ -1,0 +1,1 @@
+<p><b [x](javascript:alert(1))>c</b></p>

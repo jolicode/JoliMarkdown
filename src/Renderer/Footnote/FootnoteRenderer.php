@@ -13,8 +13,6 @@ declare(strict_types=1);
 
 namespace JoliMarkdown\Renderer\Footnote;
 
-use JoliMarkdown\Node\Block\CommonmarkContainer;
-use League\CommonMark\Extension\CommonMark\Node\Block\HtmlBlock;
 use League\CommonMark\Extension\Footnote\Node\Footnote;
 use League\CommonMark\Extension\Footnote\Node\FootnoteBackref;
 use League\CommonMark\Extension\Footnote\Node\FootnoteRef;
@@ -28,6 +26,13 @@ use League\CommonMark\Util\RegexHelper;
 
 final class FootnoteRenderer implements NodeRendererInterface
 {
+    /**
+     * The data key of the link that the input defines with the label of the
+     * footnote, where the footnote extension is not enabled, as definedLink()
+     * gives it: set by the MarkdownFixer.
+     */
+    public const SOURCE_LINK = 'joli_markdown_source_link';
+
     /**
      * The labels of the inline footnotes ("^[text]") of each document.
      *
@@ -64,62 +69,53 @@ final class FootnoteRenderer implements NodeRendererInterface
         $blocks = [...$node->children()];
 
         if ([] === $blocks) {
-            // kept, so that its references still resolve
-            return $definition;
+            // kept, so that its references still resolve; the blank line keeps
+            // the next definition from becoming its destination
+            return $definition . "\n";
         }
 
-        // a first paragraph is written on the line of the label
+        // a first paragraph is written on the line of the label if it started
+        // there in the input, and defines no other link than the input, where
+        // the footnote extension is not enabled: elsewhere, it could have been
+        // an indented code block there, or another link definition
         $firstLine = '';
 
-        if ($blocks[0] instanceof Paragraph) {
+        if ($blocks[0] instanceof Paragraph && null !== $node->getStartLine() && $blocks[0]->getStartLine() === $node->getStartLine()) {
             $firstLine = trim($childRenderer->renderNodes($blocks[0]->children()));
-            array_shift($blocks);
-        } elseif ($blocks[0] instanceof HtmlBlock || $blocks[0] instanceof CommonmarkContainer) {
-            // indented on the next line, it would be read as a paragraph the next time
-            $html = trim($childRenderer->renderNodes([$blocks[0]]));
 
-            if (!str_contains($html, "\n")) {
-                $firstLine = $html;
+            if ($this->definesAnotherLink($node, $definition . ' ' . $firstLine)) {
+                $firstLine = '';
+            } else {
                 array_shift($blocks);
             }
-        }
-
-        $otherBlocks = [] !== $blocks ? trim($childRenderer->renderNodes($blocks), "\n") : '';
-
-        if ('' !== $firstLine && $this->definesUnsafeLink($definition . ' ' . $firstLine)) {
-            // without the footnote extension, it would define a link to an
-            // unsafe URL: it is written on the next lines, after a blank line
-            $otherBlocks = $firstLine . ('' !== trim($otherBlocks) ? "\n\n" . $otherBlocks : '');
-            $firstLine = '';
         }
 
         if ('' !== $firstLine) {
             $definition .= ' ' . $firstLine;
         }
 
-        if ('' !== trim($otherBlocks)) {
-            // the following blocks are indented to stay in the footnote
-            $indented = implode("\n", array_map(
-                static fn (string $line): string => '' === trim($line) ? '' : '    ' . $line,
-                explode("\n", $otherBlocks),
-            ));
+        $otherBlocks = [] !== $blocks ? trim($childRenderer->renderNodes($blocks), "\n") : '';
 
-            // a blank line separates it from the next definition, and from
-            // the label when the following lines would define a link with it
-            $separator = '' !== $firstLine || $this->definesUnsafeLink($definition . "\n" . $indented) ? "\n\n" : "\n";
-
-            return $definition . $separator . $indented . "\n";
+        if ('' === trim($otherBlocks)) {
+            return $definition;
         }
 
-        // an emptied footnote is kept, so that its references still resolve
-        return $definition;
+        // the following blocks are indented to stay in the footnote, after a
+        // blank line: where the footnote extension is not enabled, they are an
+        // indented code block, and the label defines no link
+        $indented = implode("\n", array_map(
+            static fn (string $line): string => '' === trim($line) ? '' : '    ' . $line,
+            explode("\n", $otherBlocks),
+        ));
+
+        return $definition . "\n\n" . $indented . "\n";
     }
 
     /**
-     * Whether the paragraph starting the markdown is read as the definition
-     * of a link to an unsafe URL, where the footnote extension is not enabled.
+     * The link that the definition of the footnote defines where the footnote
+     * extension is not enabled, as "destination\ntitle", if any.
      */
-    private function definesUnsafeLink(string $markdown): bool
+    public static function definedLink(string $markdown): ?string
     {
         $parser = new ReferenceParser();
 
@@ -128,16 +124,31 @@ final class FootnoteRenderer implements NodeRendererInterface
                 break;
             }
 
-            $parser->parse(ltrim($line));
+            $parser->parse($line);
         }
 
         foreach ($parser->getReferences() as $reference) {
-            if (RegexHelper::isLinkPotentiallyUnsafe($reference->getDestination())) {
-                return true;
-            }
+            return $reference->getDestination() . "\n" . $reference->getTitle();
         }
 
-        return false;
+        return null;
+    }
+
+    /**
+     * Whether the markdown, where the footnote extension is not enabled,
+     * defines a link that the input does not define (a footnote whose HTML is
+     * stripped, for instance), or a link to an unsafe URL.
+     */
+    private function definesAnotherLink(Footnote $node, string $markdown): bool
+    {
+        $link = self::definedLink($markdown);
+
+        if (null === $link) {
+            return false;
+        }
+
+        return RegexHelper::isLinkPotentiallyUnsafe((string) strstr($link, "\n", true))
+            || $link !== $node->data->get(self::SOURCE_LINK, null);
     }
 
     private function isAnonymous(Footnote $node): bool

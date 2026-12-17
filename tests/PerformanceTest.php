@@ -85,12 +85,12 @@ final class PerformanceTest extends TestCase
         // the nested divs are empty, so nothing is left of them
         yield 'unclosed block tags' => [
             str_repeat("<div>\n\n", 8000),
-            "\n",
+            '',
         ];
 
         yield 'unclosed block tags closed at the end' => [
             str_repeat("<div>\n\n", 8000) . "</div>\n",
-            "\n",
+            '',
         ];
 
         yield 'unclosed block tags around paragraphs' => [

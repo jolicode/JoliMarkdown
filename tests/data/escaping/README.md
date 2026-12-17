@@ -28,6 +28,7 @@ of the input.
 | `footnotes` | Footnotes of several blocks, and footnotes whose content or neighbours could make a link |
 | `html-payloads` | HTML whose attributes, comments or text hold a payload that a browser never runs |
 | `html-task-lists` | HTML list items starting with `[ ]` or `[x]` |
+| `line-starts` | Paragraph lines that could start a block once written: after a node written as nothing (an empty code span or span) or as spaces, after a hard break, or in a setext heading of several lines |
 | `link-prefixes` | A `!` or a `^` right before a link or a footnote reference, or starting a link text |
 | `unexpected-inputs` | Small inputs that used to throw |
 | `unsafe-html-urls` | HTML links and images with an unsafe URL, which must stay HTML |

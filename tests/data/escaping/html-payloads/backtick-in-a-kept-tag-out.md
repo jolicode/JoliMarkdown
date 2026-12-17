@@ -1,2 +1,2 @@
 <b>a&#96;</b>
- `[x](javascript:alert(1))`
+`[x](javascript:alert(1))`

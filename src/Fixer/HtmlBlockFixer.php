@@ -41,6 +41,11 @@ use Psr\Log\LoggerInterface;
 
 class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 {
+    /**
+     * The data key that marks a comment block built from a DOM comment: its
+     * literal holds only the data of the comment.
+     */
+    public const COMMENT_DATA = 'joli_markdown_comment_data';
     private const BLOCK_TAGS = ['blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'ol', 'p', 'pre', 'ul'];
 
     /**
@@ -60,14 +65,27 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         '[' => '&#91;',
         ']' => '&#93;',
         '`' => '&#96;',
+        '\\' => '&#92;',
     ];
+
+    /**
+     * The elements whose text is written as is, without decoding character
+     * references: it can not be made inert.
+     */
+    private const RAW_TEXT_ELEMENTS = ['script', 'style'];
+
+    private const VOID_ELEMENTS = [
+        'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'command', 'embed', 'frame', 'hr', 'image', 'img',
+        'input', 'isindex', 'keygen', 'link', 'menuitem', 'meta', 'param', 'source', 'track', 'wbr',
+    ];
+
     /**
      * The markdown blocks found between the tags of the html block being
      * fixed, indexed by the placeholder that replaces them in its literal.
      *
      * @var array<string, Node>
      */
-    private array $nodesReplacements = [];
+    protected array $nodesReplacements = [];
     /**
      * The start of the placeholders of this fixer: random, so that no text
      * of the input can pass for a placeholder.
@@ -75,11 +93,20 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     private readonly string $placeholderPrefix;
     private int $placeholderCount = 0;
 
+    /**
+     * The nodes of the HTML regions kept as is: the fixers must not change
+     * a part of them, a closing "-->" for instance.
+     *
+     * @var \WeakMap<Node, true>
+     */
+    private \WeakMap $keptAsIs;
+
     public function __construct(
         protected readonly LoggerInterface $logger,
         private readonly HtmlConverter $htmlConverter,
     ) {
         $this->placeholderPrefix = 'jmp' . bin2hex(random_bytes(8)) . 'k';
+        $this->keptAsIs = new \WeakMap();
     }
 
     public function getName(): string
@@ -203,7 +230,11 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         } elseif ($element instanceof \DOMElement) {
             $attributes = $this->getAttributes($element);
 
-            if (\in_array($element->tagName, ['div', 'p'])) {
+            if ($this->holdsUnsafeRawText($element)) {
+                // converted to markdown, it would put the raw text in an inline
+                // context, where markdown reads it: the element is kept as HTML
+                $node = null;
+            } elseif (\in_array($element->tagName, ['div', 'p'])) {
                 if ($element->childNodes->length > 0) {
                     $firstChild = $element->childNodes->item(0);
 
@@ -325,6 +356,10 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             } elseif (\in_array($element->tagName, ['a', 'code', 'em', 'strong'], true) && $this->containsBlockReplacement($element)) {
                 // a markdown block can not go in an inline node: kept as HTML (see below)
                 $node = null;
+            } elseif ('a' === $element->tagName && $this->containsLinkReplacement($element)) {
+                // a link can not hold a link: commonmark would read the outer one,
+                // and its title, as text
+                $node = null;
             } elseif (\in_array($element->tagName, ['a', 'img'], true) && $this->hasUnsafeUrl($element)) {
                 // a "javascript:" link would become active markdown, while its HTML
                 // is neutralized by renderers configured with "html_input: escape"
@@ -380,9 +415,13 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 
                 if (false !== $elementHtml && false !== $elementXml && false !== $inertHtml && false !== $inertXml) {
                     // html-to-markdown >= 5.1.3 drops the tags inside a pre or a code: keep their HTML from the DOM instead
-                    $hasCode = \in_array($element->tagName, ['pre', 'code'], true)
+                    // but XML wraps the text of a script or a style in a CDATA
+                    // section, which grows at each fix: keep their HTML instead
+                    $hasCode = (
+                        \in_array($element->tagName, ['pre', 'code'], true)
                         || $element->getElementsByTagName('pre')->length > 0
-                        || $element->getElementsByTagName('code')->length > 0;
+                        || $element->getElementsByTagName('code')->length > 0
+                    ) && !$this->holdsRawText($element);
                     $converted = match (true) {
                         $hasCode => $inertXml,
                         // With libxml >= 2.14, html-to-markdown leaves its wrapper around what goes in <head> (thephpleague/html-to-markdown#263)
@@ -419,6 +458,17 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                     }
                 } else {
                     $converted = $elementXml;
+                }
+
+                if (
+                    false !== $converted
+                    && 0 === $element->childNodes->length
+                    && !\in_array($element->tagName, self::VOID_ELEMENTS, true)
+                    && 1 === preg_match(\sprintf('/^<%s(?:\s[^>]*)?>$/', preg_quote($element->tagName, '/')), $converted)
+                ) {
+                    // libxml < 2.14 leaves out the end tag of an empty element whose end
+                    // tag is optional, like a li: written open, it would be closed again
+                    $converted .= '</' . $element->tagName . '>';
                 }
 
                 if (false !== $converted) {
@@ -464,10 +514,15 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             } elseif (
                 $node instanceof \DOMText
                 // raw text elements do not decode character references
-                && !\in_array(strtolower((string) $node->parentNode?->nodeName), ['script', 'style'], true)
+                && !\in_array(strtolower((string) $node->parentNode?->nodeName), self::RAW_TEXT_ELEMENTS, true)
             ) {
-                // a brace after an emphasis would give it attributes
-                $newValue = (string) preg_replace_callback('/[`\[\]]|(?<=[*_])\{/', $encode, $value);
+                // a brace could start attributes; the text of a pre is not read as
+                // Markdown, its braces (of some JSON, for instance) are kept as is
+                $newValue = (string) preg_replace_callback(
+                    0 === (int) $xpath->evaluate('count(ancestor::pre)', $node) ? '/[`\[\]\\\\{]/' : '/[`\[\]\\\\]|(?<=[*_])\{/',
+                    $encode,
+                    $value,
+                );
             } else {
                 continue;
             }
@@ -478,7 +533,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             }
         }
 
-        $html = $asXml ? $document->saveXML($element) : $document->saveHTML($element);
+        $html = $asXml ? self::saveXmlWithEndTags($element) : $document->saveHTML($element);
 
         // the DOM is left as it was found
         foreach ($changed as [$node, $value]) {
@@ -495,6 +550,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             $marker . '91z' => '&#91;',
             $marker . '93z' => '&#93;',
             $marker . '96z' => '&#96;',
+            $marker . '92z' => '&#92;',
             $marker . '123z' => '&#123;',
         ]);
     }
@@ -505,9 +561,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      */
     protected function encodeInertText(string $text): string
     {
-        $text = strtr(htmlspecialchars($text, \ENT_NOQUOTES), self::INERT_CHARACTERS);
-
-        return (string) preg_replace('/(?<=[*_])\{/', '&#123;', $text);
+        return strtr(htmlspecialchars($text, \ENT_NOQUOTES), self::INERT_CHARACTERS + ['{' => '&#123;']);
     }
 
     /**
@@ -536,6 +590,106 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
+     * Whether the node belongs to an HTML region kept as is.
+     */
+    protected function isKeptAsIs(Node $node): bool
+    {
+        return isset($this->keptAsIs[$node]);
+    }
+
+    /**
+     * Whether a raw text element in the element, but not the element itself
+     * nor the div the HTML is parsed in, holds a character that markdown
+     * could read as the start of active content.
+     */
+    protected function holdsUnsafeRawText(\DOMElement $element): bool
+    {
+        if (\in_array($element->tagName, self::RAW_TEXT_ELEMENTS, true) || 'body' === $element->parentNode?->nodeName) {
+            return false;
+        }
+
+        foreach (self::RAW_TEXT_ELEMENTS as $tagName) {
+            foreach ($element->getElementsByTagName($tagName) as $rawTextElement) {
+                if (1 === preg_match('/[<>&\[\]`]|[*_]\{/', (string) $rawTextElement->textContent)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the element holds a markdown link found between the tags.
+     */
+    protected function containsLinkReplacement(\DOMElement $element): bool
+    {
+        foreach ($this->splitPlaceholders((string) $element->textContent) as $part) {
+            if (!$part instanceof Node) {
+                continue;
+            }
+
+            foreach ($part->iterator() as $node) {
+                if ($node instanceof Link) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Removes the attributes, and unwraps the elements, whose names are not
+     * valid for commonmark: libxml 2.14 and later keep "[x](y)" in a name,
+     * and libxml reads "<http://e.com>" as an element. Written back, these
+     * would not be HTML for commonmark, but Markdown.
+     */
+    protected static function dropInvalidNames(\DOMElement $root): void
+    {
+        $elements = [];
+
+        foreach ($root->getElementsByTagName('*') as $element) {
+            $elements[] = $element;
+        }
+
+        foreach ($elements as $element) {
+            foreach (iterator_to_array($element->attributes ?? []) as $attribute) {
+                if (1 !== preg_match('/^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/', $attribute->name)) {
+                    $element->removeAttributeNode($attribute);
+                }
+            }
+
+            if (1 !== preg_match('/^[a-zA-Z][a-zA-Z0-9-]*$/', $element->tagName) && null !== $element->parentNode) {
+                while (null !== $element->firstChild) {
+                    $element->parentNode->insertBefore($element->firstChild, $element);
+                }
+
+                $element->parentNode->removeChild($element);
+            }
+        }
+    }
+
+    /**
+     * Replaces the processing instructions with the comments that browsers
+     * and libxml >= 2.14 read: libxml < 2.14 adds a "?" to their end each
+     * time it writes them back.
+     */
+    protected static function replaceProcessingInstructions(\DOMElement $root): void
+    {
+        $xpath = new \DOMXPath($root->ownerDocument ?? throw new \LogicException('The element has no document.'));
+
+        foreach (iterator_to_array($xpath->query('.//processing-instruction()', $root) ?: []) as $instruction) {
+            if (!$instruction instanceof \DOMProcessingInstruction || null === $instruction->parentNode) {
+                continue;
+            }
+
+            $data = '?' . $instruction->target . ('' === $instruction->data ? '' : ' ' . $instruction->data);
+            $instruction->parentNode->replaceChild(new \DOMComment($data), $instruction);
+        }
+    }
+
+    /**
      * Whether the element holds a markdown block found between the tags.
      */
     protected function containsBlockReplacement(\DOMElement $element): bool
@@ -559,7 +713,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     {
         $text = (string) $element->textContent;
 
-        return false !== strpbrk($text, '<>&[]`') || 1 === preg_match('/[*_]\{/', $text);
+        return false !== strpbrk($text, '<>&[]`\\{');
     }
 
     /**
@@ -785,6 +939,8 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     {
         $node = new HtmlBlock(HtmlBlock::TYPE_2_COMMENT);
         $node->setLiteral($this->inertCommentData($text));
+        // its literal is the data of the comment, not the whole comment
+        $node->data->set(self::COMMENT_DATA, true);
 
         return $node;
     }
@@ -815,6 +971,12 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             $attributes = '';
 
             foreach ($nodes[0]->data->get('attributes') as $key => $value) {
+                // written as HTML, an attribute the attributes extension parsed
+                // becomes active where it was text: no event handler, no unsafe URL
+                if (0 === stripos((string) $key, 'on') || RegexHelper::isLinkPotentiallyUnsafe((string) preg_replace('/[\x00-\x20]+/', '', (string) $value))) {
+                    continue;
+                }
+
                 $attributes .= \sprintf(' %s="%s"', $key, Xml::escape($value));
             }
 
@@ -839,8 +1001,15 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             // be the same: the input is left as it is
             $this->logger->info('HTML with an open attribute or comment kept as is');
 
+            foreach ($nodes as $node) {
+                $this->keptAsIs[$node] = true;
+            }
+
             return null;
         }
+
+        self::dropInvalidNames($documentElement);
+        self::replaceProcessingInstructions($documentElement);
 
         $fixedNodes = $this->buildNodeFromDomElement(
             element: $documentElement,
@@ -1109,12 +1278,46 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
+     * Serializes an element as XML, with the end tags of its empty elements:
+     * "<code/>" or "<span/>" are open tags for HTML, which the next fix
+     * would close. Only void elements are written as self-closed.
+     */
+    private static function saveXmlWithEndTags(\DOMElement $element): string|false
+    {
+        $xml = $element->ownerDocument?->saveXML($element, \LIBXML_NOEMPTYTAG);
+
+        if (null === $xml || false === $xml) {
+            return false;
+        }
+
+        return (string) preg_replace(
+            \sprintf('/<(%s)((?:\s[^>]*)?)><\/\1>/', implode('|', self::VOID_ELEMENTS)),
+            '<$1$2/>',
+            $xml,
+        );
+    }
+
+    /**
+     * Whether the element holds a raw text element (a script or a style).
+     */
+    private function holdsRawText(\DOMElement $element): bool
+    {
+        foreach (self::RAW_TEXT_ELEMENTS as $tagName) {
+            if ($element->getElementsByTagName($tagName)->length > 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @return iterable<Node>|null
      */
     private function fixHtmlBlock(HtmlBlock $node): ?iterable
     {
-        if (null === $node->parent()) {
-            // the node has been removed
+        if (null === $node->parent() || $this->isKeptAsIs($node)) {
+            // the node has been removed, or belongs to HTML kept as is
             return null;
         }
 

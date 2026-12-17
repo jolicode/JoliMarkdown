@@ -99,7 +99,8 @@ final class MarkdownEscaper
         foreach ($attributes as $key => $value) {
             $key = (string) $key;
 
-            if (\in_array($key, $excludedAttributes, true) || 1 !== preg_match('/^' . RegexHelper::PARTIAL_ATTRIBUTENAME . '$/', $key)) {
+            // event handlers are dropped, as the attributes extension does
+            if (\in_array($key, $excludedAttributes, true) || 1 !== preg_match('/^' . RegexHelper::PARTIAL_ATTRIBUTENAME . '$/', $key) || 0 === stripos($key, 'on')) {
                 continue;
             }
 

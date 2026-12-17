@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace JoliMarkdown\Renderer\Inline;
 
+use JoliMarkdown\Node\Inline\CommonmarkContainer;
 use JoliMarkdown\Renderer\AttributesTrait;
 use JoliMarkdown\Renderer\MarkdownEscaper;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Code;
@@ -83,10 +84,24 @@ final class ImageRenderer implements NodeRendererInterface, ConfigurationAwareIn
                 $child instanceof Code => (string) preg_replace('/[!-\/:-@\[-`{-~]/', '\\\\$0', $child->getLiteral()),
                 $child instanceof Newline => ' ',
                 $child instanceof HtmlInline => '',
+                $child instanceof CommonmarkContainer => self::htmlText($child->getLiteral()),
                 default => $this->renderDescription($child),
             };
         }
 
         return (string) preg_replace('/\R/', ' ', $description);
+    }
+
+    /**
+     * The text of HTML kept as is, without its tags: its character references
+     * are kept, and the rest of its ASCII punctuation is escaped.
+     */
+    private static function htmlText(string $html): string
+    {
+        return (string) preg_replace_callback(
+            '/&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});|[!-\/:-@\[-`{-~]/',
+            static fn (array $matches): string => '&' === $matches[0][0] && \strlen($matches[0]) > 1 ? $matches[0] : '\\' . $matches[0],
+            strip_tags($html),
+        );
     }
 }

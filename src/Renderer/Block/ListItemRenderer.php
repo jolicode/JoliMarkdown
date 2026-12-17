@@ -13,12 +13,22 @@ declare(strict_types=1);
 
 namespace JoliMarkdown\Renderer\Block;
 
+use League\CommonMark\Extension\CommonMark\Node\Block\HtmlBlock;
 use League\CommonMark\Extension\CommonMark\Node\Block\ListItem;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
+use League\CommonMark\Util\RegexHelper;
 
 final class ListItemRenderer implements \League\CommonMark\Renderer\NodeRendererInterface
 {
+    /**
+     * A blank line kept in a list item, written by the outermost list: the
+     * blank lines of the rendered blocks are dropped, to keep the list tight.
+     * Commonmark replaces the NUL characters of its input, so the marker can
+     * not come from it.
+     */
+    public const BLANK_LINE = "\0LIST_BLANK_LINE";
+
     /**
      * @param ListItem $node
      */
@@ -26,16 +36,28 @@ final class ListItemRenderer implements \League\CommonMark\Renderer\NodeRenderer
     {
         ListItem::assertInstanceOf($node);
 
-        $content = $childRenderer->renderNodes($node->children());
+        $content = [];
+        $endsAtBlankLine = false;
 
-        $content = explode("\n", $content);
-        $content = array_values(array_filter(array_map(function ($item) {
-            if ('' === trim($item)) {
-                return null;
+        foreach ($node->children() as $child) {
+            $lines = array_values(array_filter(
+                array_map(rtrim(...), explode("\n", $childRenderer->renderNodes([$child]))),
+                static fn (string $line): bool => '' !== trim($line),
+            ));
+
+            if ([] === $lines) {
+                continue;
             }
 
-            return rtrim($item);
-        }, $content)));
+            if ($endsAtBlankLine) {
+                // only a blank line ends this HTML block, which would hold the next block otherwise
+                $content[] = self::BLANK_LINE;
+            }
+
+            $content = [...$content, ...$lines];
+            $endsAtBlankLine = 1 === preg_match(RegexHelper::getHtmlBlockOpenRegex(HtmlBlock::TYPE_6_BLOCK_ELEMENT), $lines[0])
+                || 1 === preg_match(RegexHelper::getHtmlBlockOpenRegex(HtmlBlock::TYPE_7_MISC_ELEMENT), $lines[0]);
+        }
 
         if (\array_key_exists(0, $content)) {
             $content[0] = 'LIST_BULLET_POINT' . $content[0];
