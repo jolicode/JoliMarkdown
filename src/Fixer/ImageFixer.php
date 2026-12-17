@@ -36,27 +36,22 @@ class ImageFixer extends AbstractFixer implements FixerInterface
     public function fix(Node $node): ?iterable
     {
         if ($node instanceof Image) {
-            if (null !== $this->internalDomainsPattern) {
-                $url = preg_replace($this->internalDomainsPattern, '', $node->getUrl(), -1, $count);
+            $node->setUrl($this->relativizeInternalUrl($node->getUrl(), $this->internalDomainsPattern));
 
-                if ($count > 0 && null !== $url) {
-                    // absolute URLs for the site domain are converted to relative URLs
-                    $node->setUrl($url);
+            if ($this->hasScheme($node->getUrl())) {
+                if (1 === preg_match('#^https?:#i', $node->getUrl())) {
+                    $this->logger->notice(
+                        \sprintf(
+                            'Image with absolute path found: %s',
+                            $node->getUrl(),
+                        )
+                    );
                 }
-            }
-
-            if (str_starts_with($node->getUrl(), 'http')) {
-                $this->logger->notice(
-                    \sprintf(
-                        'Image with absolute path found: %s',
-                        $node->getUrl(),
-                    )
-                );
 
                 return null;
             }
 
-            if ('' !== $node->getUrl() && !str_starts_with($node->getUrl(), '/') && !str_starts_with($node->getUrl(), '://')) {
+            if ('' !== $node->getUrl() && $this->needsRootPrefix($node->getUrl())) {
                 $node->setUrl('/' . $node->getUrl());
             }
 

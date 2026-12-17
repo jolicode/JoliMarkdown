@@ -139,6 +139,39 @@ final class MarkdownFixerTest extends TestCase
         yield 'html pre with a backtick in its language' => ["<pre><code class=\"language-a`b\">```\n&lt;img src=x onerror=alert(1)&gt;\n```</code></pre>\n", false];
     }
 
+    /**
+     * Only URLs whose host is exactly an internal domain are made relative,
+     * and only when the result is a path of the site.
+     */
+    #[DataProvider('internalUrlProvider')]
+    public function testInternalDomainsOnlyMakeSitePathsRelative(string $url, string $expectedUrl): void
+    {
+        $markdownFixer = new MarkdownFixer(environment: new Environment([
+            'joli_markdown' => ['internal_domains' => ['example.com']],
+        ]));
+
+        static::assertSame(\sprintf("[a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('[a](%s)', $url)));
+        static::assertSame(\sprintf("![a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('![a](%s)', $url)));
+    }
+
+    public static function internalUrlProvider(): iterable
+    {
+        yield 'path' => ['https://example.com/a', '/a'];
+        yield 'http' => ['http://example.com/a', '/a'];
+        yield 'protocol-relative' => ['//example.com/a', '/a'];
+        yield 'uppercase' => ['HTTPS://EXAMPLE.COM/a', '/a'];
+        yield 'domain only' => ['https://example.com', '/'];
+        yield 'domain and query' => ['https://example.com?q', '/?q'];
+        yield 'domain and fragment' => ['https://example.com#f', '/#f'];
+        yield 'javascript in the path' => ['https://example.com/javascript:alert(1)', '/javascript:alert(1)'];
+        yield 'data in the path' => ['https://example.com/data:text/html;base64,PHNjcmlwdD4=', '/data:text/html;base64,PHNjcmlwdD4='];
+        yield 'domain glued to a scheme' => ['https://example.comjavascript:alert(1)', 'https://example.comjavascript:alert(1)'];
+        yield 'subdomain of another host' => ['https://example.com.evil.net/x', 'https://example.com.evil.net/x'];
+        yield 'path starting with slashes' => ['https://example.com///evil.net/x', 'https://example.com///evil.net/x'];
+        yield 'path starting with a backslash, percent-encoded by the parser' => ['https://example.com/\evil.net/x', '/%5Cevil.net/x'];
+        yield 'other domain' => ['https://exampleXcom/a', 'https://exampleXcom/a'];
+    }
+
     public static function dataProvider(): iterable
     {
         foreach (glob(__DIR__ . '/data/*-in.md') as $markdownFile) {

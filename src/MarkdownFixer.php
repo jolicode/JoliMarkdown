@@ -55,9 +55,14 @@ class MarkdownFixer
         $internalDomains = $environment->getConfiguration()->get('joli_markdown/internal_domains');
 
         if (\is_array($internalDomains) && 0 !== \count($internalDomains)) {
+            // the host must end right after the domain, and the leading
+            // slash of the path is kept so that only site paths are produced
             $internalDomainsPattern = \sprintf(
-                '#^(https?)?://(%s)/?#',
-                implode('|', $internalDomains),
+                '#^(?:(?:https?)?:)?//(?:%s)(?=[/?\#]|$)#i',
+                implode('|', array_map(
+                    static fn (mixed $domain): string => preg_quote((string) $domain, '#'),
+                    $internalDomains,
+                )),
             );
         }
 

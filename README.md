@@ -164,6 +164,7 @@ This repository proposes a tool to achieve this goal, using the following overal
   - if a node of type `Image` has an absolute URL while the image is served by the JoliCode site, then this URL is replaced by a relative URL.
     Numerous tests can be used to check special cases and different situations.
   - ditto for HTML links;
+  - bare relative image and link URLs (for example `images/image.jpg`) are made relative to the site root (`/images/image.jpg`). URLs with a scheme (`https:`, `mailto:`, `tel:`, `data:`, etc.), fragments (`#section`) and queries (`?page=2`) are left untouched;
   - for `HTMLBlock` and `HTMLInline` nodes, a special treatment is applied:
     - HTML content is loaded into a DOM tree
     - this tree is then recursively traversed in an attempt to reconstitute equivalent pure Markdown nodes. For example, if we find a `<p>` element in the DOM, we'll try to replace it with a Markdown Node of type `Paragraph`. Each time, the HTML attributes are transformed into attributes as proposed by the `league/commonmark` "Attributes" extension;

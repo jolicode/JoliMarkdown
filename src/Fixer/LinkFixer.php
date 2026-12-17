@@ -36,20 +36,13 @@ class LinkFixer extends AbstractFixer implements FixerInterface
     public function fix(Node $node): ?iterable
     {
         if ($node instanceof Link) {
-            if (null !== $this->internalDomainsPattern) {
-                $url = preg_replace($this->internalDomainsPattern, '', $node->getUrl(), -1, $count);
+            $node->setUrl($this->relativizeInternalUrl($node->getUrl(), $this->internalDomainsPattern));
 
-                if (null !== $url && $count > 0) {
-                    // absolute URLs for the site domain are converted to relative URLs
-                    $node->setUrl($url);
-                }
-            }
-
-            if (str_starts_with($node->getUrl(), 'http')) {
+            if ($this->hasScheme($node->getUrl())) {
                 return null;
             }
 
-            if (!str_starts_with($node->getUrl(), '/') && !str_starts_with($node->getUrl(), '://') && !str_starts_with($node->getUrl(), '#')) {
+            if ($this->needsRootPrefix($node->getUrl())) {
                 $node->setUrl('/' . $node->getUrl());
             }
 
