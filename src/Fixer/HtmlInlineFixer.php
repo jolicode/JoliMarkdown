@@ -98,7 +98,7 @@ class HtmlInlineFixer extends HtmlBlockFixer
                     $this->appendToLiteral($literal, htmlspecialchars($currentNode->getLiteral(), \ENT_NOQUOTES), $tracker);
                     $closingNodes[] = $currentNode;
                 } else {
-                    $key = uniqid();
+                    $key = $this->newPlaceholderKey();
                     $nodesReplacements[$key] = $currentNode;
                     $this->appendToLiteral($literal, $key, $tracker);
                 }

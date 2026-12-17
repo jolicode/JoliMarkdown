@@ -31,6 +31,15 @@ class DocumentFixer
     private \SplObjectStorage $appliedFixers;
 
     /**
+     * The nodes that a loop over children will visit: a fixer may move them
+     * into the nodes it builds, which are walked right away, and walking them
+     * there too would cost a time quadratic in the depth of such moves.
+     *
+     * @var \SplObjectStorage<Node, true>
+     */
+    private \SplObjectStorage $pendingNodes;
+
+    /**
      * @param iterable<FixerInterface> $fixers
      */
     public function __construct(
@@ -38,11 +47,13 @@ class DocumentFixer
     ) {
         $this->fixers = \is_array($fixers) ? array_values($fixers) : iterator_to_array($fixers, false);
         $this->appliedFixers = new \SplObjectStorage();
+        $this->pendingNodes = new \SplObjectStorage();
     }
 
     public function fix(Document $document): Document
     {
         $this->appliedFixers = new \SplObjectStorage();
+        $this->pendingNodes = new \SplObjectStorage();
 
         try {
             foreach ($document->children() as $child) {
@@ -50,6 +61,7 @@ class DocumentFixer
             }
         } finally {
             $this->appliedFixers = new \SplObjectStorage();
+            $this->pendingNodes = new \SplObjectStorage();
         }
 
         return $document;
@@ -60,7 +72,19 @@ class DocumentFixer
      */
     private function fixNode(Node $node, array $fixers): void
     {
+        $children = [];
+
         foreach ($node->children() as $child) {
+            // a child scheduled by an enclosing loop is visited there
+            if (!$this->pendingNodes->offsetExists($child)) {
+                $this->pendingNodes[$child] = true;
+                $children[] = $child;
+            }
+        }
+
+        foreach ($children as $child) {
+            $this->pendingNodes->offsetUnset($child);
+
             if (null !== $child->parent()) {
                 $this->fixNode($child, $fixers);
             }
@@ -90,7 +114,7 @@ class DocumentFixer
             );
 
             foreach ($replacements as $replacement) {
-                if ($replacement !== $node && null !== $replacement->parent()) {
+                if ($replacement !== $node && null !== $replacement->parent() && !$this->pendingNodes->offsetExists($replacement)) {
                     $this->fixNode($replacement, $followingFixers);
                 }
             }

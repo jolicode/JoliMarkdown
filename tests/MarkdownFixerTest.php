@@ -172,6 +172,28 @@ final class MarkdownFixerTest extends TestCase
         yield 'other domain' => ['https://exampleXcom/a', 'https://exampleXcom/a'];
     }
 
+    /**
+     * Small inputs that used to throw: the fixer must return Markdown, and
+     * fixing it again must not change it.
+     */
+    #[DataProvider('unexpectedInputProvider')]
+    public function testUnexpectedInputDoesNotThrow(string $input, string $expectedMarkdown): void
+    {
+        $fixedMarkdown = $this->markdownFixer->fix($input);
+
+        static::assertSame($expectedMarkdown, $fixedMarkdown);
+        static::assertSame($fixedMarkdown, $this->markdownFixer->fix($fixedMarkdown));
+    }
+
+    public static function unexpectedInputProvider(): iterable
+    {
+        yield 'block tag in emphasis' => ['*<h1>*', "*<h1>*\n"];
+        yield 'block tag in a link text' => ['[<h1>](x)', "[<h1>](/x)\n"];
+        yield 'block tag with markdown in emphasis' => ['*a <h2>**x**</h2> c*', "*a <h2>**x**</h2> c*\n"];
+        yield 'footnote emptied by the fixer' => ["[^1]: <x>\n\n[^1]", "[^1]\n\n[^1]:\n"];
+        yield 'invalid UTF-8' => ["a\xFF b", "a? b\n"];
+    }
+
     public static function dataProvider(): iterable
     {
         foreach (glob(__DIR__ . '/data/*-in.md') as $markdownFile) {

@@ -32,7 +32,9 @@ final class TextRenderer implements NodeRendererInterface
         }
 
         $literal = (string) preg_replace('/(?:^[\s\n]+)/u', ' ', $node->getLiteral());
-        $literal = (string) preg_replace('/(?:[\s\n]+$)/u', ' ', $literal);
+        // the lookbehind and the possessive quantifier keep this linear, even
+        // without the PCRE JIT
+        $literal = (string) preg_replace('/(?<!\s)\s++$/u', ' ', $literal);
 
         return ' ' !== $literal && null !== $literal ? $literal : '';
     }

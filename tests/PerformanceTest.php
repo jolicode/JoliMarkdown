@@ -16,6 +16,7 @@ namespace JoliMarkdown\Tests;
 use JoliMarkdown\MarkdownFixer;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -40,9 +41,10 @@ final class PerformanceTest extends TestCase
     protected function setUp(): void
     {
         if (\extension_loaded('xdebug')) {
-            // the DOM of 256 nested elements (the depth libxml stops at) is
-            // converted recursively, deeper than the Xdebug default limit
-            $this->xdebugMaxNestingLevel = ini_set('xdebug.max_nesting_level', '2048');
+            // the DOM of 256 nested elements (the depth libxml stops at), and
+            // the thousands of nested emphasis, are walked recursively, deeper
+            // than the Xdebug default limit
+            $this->xdebugMaxNestingLevel = ini_set('xdebug.max_nesting_level', '100000');
         }
     }
 
@@ -71,11 +73,13 @@ final class PerformanceTest extends TestCase
      */
     public static function provideUnclosedTags(): iterable
     {
-        // libxml stops parsing at 256 nested elements, so the text of the
-        // deeper ones is lost, as it already was
+        // libxml stops parsing at a maximum depth of nested elements, so the
+        // text of the deeper ones is lost, as it already was. This depth
+        // depends on the libxml version (256 spans kept by libxml 2.9, 255 by
+        // more recent ones), so it is measured the way the fixer parses HTML
         yield 'unclosed inline tags' => [
             str_repeat('<span>a ', 8000),
-            implode(' ', array_fill(0, 256, 'a')) . "\n",
+            implode(' ', array_fill(0, self::countSpansKeptByLibxml(8000), 'a')) . "\n",
         ];
 
         // the nested divs are empty, so nothing is left of them
@@ -100,5 +104,112 @@ final class PerformanceTest extends TestCase
             str_repeat('<b class=x>a</b> ', 2000),
             str_repeat('<b class="x">a</b> ', 1999) . '<b class="x">a</b>' . "\n",
         ];
+
+        // each node following an unclosed tag is replaced by a placeholder,
+        // and all the placeholders used to be put back one at a time
+        yield 'unclosed inline tag followed by line breaks' => [
+            'a <span>' . str_repeat("b\n", 16000),
+            'a ' . str_repeat("b\n", 16000),
+        ];
+
+        yield 'unclosed block tag followed by paragraphs' => [
+            "<div>\n\n" . str_repeat("p\n\n", 12000),
+            implode("\n\n", array_fill(0, 12000, 'p')) . "\n",
+        ];
+
+        yield 'unclosed inline tag followed by inline nodes, kept in order' => [
+            'a <span>' . str_repeat("*e* `c` [l](/x)\n", 4000),
+            'a ' . str_repeat("*e* `c` [l](/x)\n", 4000),
+        ];
+
+        // each tag holds an emphasis holding the next tag: the nodes built
+        // for the deeper ones used to be visited again by each enclosing one
+        yield 'unclosed inline tags in nested emphasis' => [
+            str_repeat('*<em>a ', 2000) . str_repeat(' a*', 2000),
+            str_repeat('**a ', 2000) . str_repeat(' a**', 2000) . "\n",
+        ];
+
+        yield 'unclosed spans in nested emphasis' => [
+            str_repeat('*<span>a ', 2000) . str_repeat(' a*', 2000),
+            str_repeat('*a ', 2000) . str_repeat(' a*', 2000) . "\n",
+        ];
+    }
+
+    /**
+     * The placeholders of thousands of markdown blocks between the tags of a
+     * div used to be split with an alternation of all of them, which PCRE
+     * refused to compile: the attributes of the div then moved to its first
+     * paragraph.
+     */
+    public function testManyBlocksInADivAreFixedWithoutWarning(): void
+    {
+        $markdownFixer = new MarkdownFixer();
+        $markdown = "<div class=\"x\">\n\n" . str_repeat("p\n\n", 4000);
+
+        set_error_handler(static function (int $errno, string $message): never {
+            throw new \ErrorException($message, 0, $errno);
+        });
+
+        try {
+            $fixedMarkdown = $markdownFixer->fix($markdown);
+        } finally {
+            restore_error_handler();
+        }
+
+        static::assertStringStartsWith("<div class=\"x\">\n\np\n\n", $fixedMarkdown);
+        static::assertStringEndsWith("p\n\n</div>\n", $fixedMarkdown);
+    }
+
+    /**
+     * The regular expressions that trim spaces took a time quadratic in the
+     * length of a run of spaces followed by another character, when PCRE runs
+     * without its JIT: 40,000 spaces took from 10 to 30 seconds. The JIT is
+     * disabled before any pattern is compiled, hence the separate process.
+     */
+    #[RunInSeparateProcess]
+    public function testLongRunsOfSpacesAreFixedInLinearTimeWithoutJit(): void
+    {
+        ini_set('pcre.jit', '0');
+        $markdownFixer = new MarkdownFixer();
+        $spaces = str_repeat(' ', 40000);
+
+        foreach ([
+            'html paragraph' => "<p>a{$spaces}b</p>",
+            'inline html' => "a <span>x{$spaces}y</span>",
+            'text' => "a{$spaces}b",
+        ] as $name => $markdown) {
+            $start = microtime(true);
+            $markdownFixer->fix($markdown);
+            $duration = microtime(true) - $start;
+
+            static::assertLessThan(self::MAX_DURATION, $duration, \sprintf('Fixing the %s took %.1f seconds', $name, $duration));
+        }
+    }
+
+    /**
+     * A text cannot pass for one of the placeholders that the html fixers put
+     * in place of the nodes following an unclosed tag.
+     */
+    public function testTextLookingLikeAPlaceholderIsKept(): void
+    {
+        $markdownFixer = new MarkdownFixer();
+        $markdown = 'a <span>jmp0000000000000000k1z *e* jmp0000000000000000k2z';
+
+        static::assertSame("a jmp0000000000000000k1z *e* jmp0000000000000000k2z\n", $markdownFixer->fix($markdown));
+    }
+
+    /**
+     * The number of nested spans that libxml keeps, out of $count, when it
+     * parses them inside a div, as HtmlBlockFixer::fixAndReplace() does.
+     */
+    private static function countSpansKeptByLibxml(int $count): int
+    {
+        $dom = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $dom->loadHTML('<?xml encoding="UTF-8"><div>' . str_repeat('<span>a ', $count) . '</div>', \LIBXML_HTML_NOIMPLIED | \LIBXML_HTML_NODEFDTD);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+
+        return $dom->getElementsByTagName('span')->length;
     }
 }

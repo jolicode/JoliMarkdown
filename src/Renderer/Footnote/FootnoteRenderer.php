@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace JoliMarkdown\Renderer\Footnote;
 
 use League\CommonMark\Extension\Footnote\Node\Footnote;
+use League\CommonMark\Extension\Footnote\Node\FootnoteBackref;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
 use League\CommonMark\Renderer\NodeRendererInterface;
@@ -32,10 +33,18 @@ final class FootnoteRenderer implements NodeRendererInterface
             return null;
         }
 
-        $nodes = $children[0]->children();
+        $nodes = [...$children[0]->children()];
 
-        /* @phpstan-ignore-next-line */
-        array_unshift($nodes, array_pop($nodes));
+        // the backref, last node of the footnote, is written first
+        $backref = array_pop($nodes);
+
+        if (!$backref instanceof FootnoteBackref) {
+            // the content of the footnote has been removed by the fixers, the
+            // definition is kept so that its references still resolve
+            return "[^{$node->getReference()->getLabel()}]:\n";
+        }
+
+        array_unshift($nodes, $backref);
 
         return $childRenderer->renderNodes($nodes);
     }

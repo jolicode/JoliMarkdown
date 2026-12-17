@@ -57,11 +57,18 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      * @var array<string, Node>
      */
     private array $nodesReplacements = [];
+    /**
+     * The start of the placeholders of this fixer: random, so that no text
+     * of the input can pass for a placeholder.
+     */
+    private readonly string $placeholderPrefix;
+    private int $placeholderCount = 0;
 
     public function __construct(
         protected readonly LoggerInterface $logger,
         private readonly HtmlConverter $htmlConverter,
     ) {
+        $this->placeholderPrefix = 'jmp' . bin2hex(random_bytes(8)) . 'k';
     }
 
     public function getName(): string
@@ -89,13 +96,46 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      */
     protected function applyReplacementNodes(iterable $nodes, array $replacements): void
     {
-        $keyLengths = [];
-
-        foreach (array_keys($replacements) as $key) {
-            $keyLengths[\strlen((string) $key)] = true;
+        if ([] === $replacements) {
+            return;
         }
 
-        $this->applyFoundReplacementNodes($nodes, $replacements, array_flip(array_keys($replacements)), array_keys($keyLengths));
+        foreach ($nodes as $node) {
+            $this->applyReplacementNodes($node->children(), $replacements);
+
+            if (!$node instanceof StringContainerInterface) {
+                continue;
+            }
+
+            if ($node instanceof FencedCode) {
+                $node->setLiteral($this->removePlaceholders($node->getLiteral(), $replacements));
+
+                continue;
+            }
+
+            $newNodes = [];
+            $className = $node::class;
+
+            foreach ($this->splitPlaceholders($node->getLiteral(), $replacements) as $part) {
+                $newNodes[] = $part instanceof Node ? $part : new $className($part);
+            }
+
+            if (\count($newNodes) > 1) {
+                foreach ($newNodes as $newNode) {
+                    $node->insertBefore($newNode);
+                }
+
+                $node->detach();
+            }
+        }
+    }
+
+    /**
+     * A new placeholder, to stand for a node in the literal of an html tag.
+     */
+    protected function newPlaceholderKey(): string
+    {
+        return $this->placeholderPrefix . ++$this->placeholderCount . 'z';
     }
 
     /**
@@ -423,15 +463,11 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      */
     protected function splitReplacements(string $text): array
     {
-        if ([] === $this->nodesReplacements) {
+        if ([] === $this->nodesReplacements || !str_contains($text, $this->placeholderPrefix)) {
             return [$text];
         }
 
-        $pattern = \sprintf('/(%s)/', implode('|', array_map(
-            static fn (string $key): string => preg_quote($key, '/'),
-            array_keys($this->nodesReplacements),
-        )));
-        $parts = preg_split($pattern, $text, -1, \PREG_SPLIT_DELIM_CAPTURE) ?: [$text];
+        $parts = preg_split($this->getPlaceholderPattern(), $text, -1, \PREG_SPLIT_DELIM_CAPTURE) ?: [$text];
 
         return array_map(fn (string $part): Node|string => $this->nodesReplacements[$part] ?? $part, $parts);
     }
@@ -553,6 +589,8 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             $literal = implode($separator, $literal);
         }
 
+        $originalLiteral = $literal;
+
         // try to fix broken abbr tags
         $literal = preg_replace('/<abbr\s+title=["”]?([^>"”]+)["”]?>/u', '<abbr title="$1">', $literal);
 
@@ -589,6 +627,19 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 
         if ($fixedNodes instanceof Node) {
             $fixedNodes = $fixedNodes->children();
+        }
+
+        if (null !== $fixedNodes && $nodes[0]->parent() instanceof AbstractInline) {
+            foreach ($fixedNodes as $fixedNode) {
+                if ($fixedNode instanceof AbstractBlock) {
+                    // a block ("*<h1>*") can not be inserted in an inline
+                    // parent: the HTML is kept as is
+                    $this->logger->info('HTML that would become a block in an inline node kept as is');
+                    $fixedNodes = [new InlineCommonmarkContainer($originalLiteral)];
+
+                    break;
+                }
+            }
         }
 
         if (null !== $fixedNodes) {
@@ -666,9 +717,11 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      */
     protected function normalizeTagSpaces(string $line): string
     {
+        // the lookbehinds and the possessive quantifiers keep these linear on
+        // long runs of spaces, even without the PCRE JIT
         $line = preg_replace('/(?:<\s+)/', '<', $line);
-        $line = preg_replace('/(?:\s+>)/', '>', (string) $line);
-        $line = preg_replace('/(?:\s+\/>)/', '/>', (string) $line);
+        $line = preg_replace('/(?<!\s)\s++>/', '>', (string) $line);
+        $line = preg_replace('/(?<!\s)\s++\/>/', '/>', (string) $line);
 
         return (string) $line;
     }
@@ -706,84 +759,64 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
-     * @param iterable<Node>      $nodes
+     * Splits a text around the placeholders of the replacements, in a single
+     * pass whatever the number of replacements. A placeholder found more
+     * than once in the text stays as is, its node cannot be in two places.
+     *
      * @param array<string, Node> $replacements
-     * @param array<string, int>  $keyPositions the position of each key in $replacements
-     * @param int[]               $keyLengths
+     *
+     * @return array<Node|string>
      */
-    private function applyFoundReplacementNodes(iterable $nodes, array $replacements, array $keyPositions, array $keyLengths): void
+    private function splitPlaceholders(string $text, array $replacements): array
     {
-        foreach ($nodes as $node) {
-            $this->applyFoundReplacementNodes($node->children(), $replacements, $keyPositions, $keyLengths);
+        if (!str_contains($text, $this->placeholderPrefix)) {
+            return [$text];
+        }
 
-            if ($node instanceof StringContainerInterface) {
-                // there might be a string in it
-                $newNodes = [$node];
+        $parts = preg_split($this->getPlaceholderPattern(), $text, -1, \PREG_SPLIT_DELIM_CAPTURE);
 
-                // only the replacements whose key is in the string matter:
-                // looking for each key in each string is quadratic
-                foreach ($this->findReplacements($node->getLiteral(), $replacements, $keyPositions, $keyLengths) as $key => $replacement) {
-                    if ('' !== $key) {
-                        foreach ($newNodes as $newNodeKey => $newNode) {
-                            if ($newNode instanceof StringContainerInterface) {
-                                $exploded = explode($key, $newNode->getLiteral());
+        if (false === $parts) {
+            return [$text];
+        }
 
-                                if (2 === \count($exploded)) {
-                                    if ($newNode instanceof FencedCode) {
-                                        $newNode->setLiteral(str_replace($key, '', $newNode->getLiteral()));
-                                    } else {
-                                        $className = $newNode::class;
-                                        $newNodes = [...\array_slice($newNodes, 0, $newNodeKey), new $className($exploded[0]), $replacement, new $className($exploded[1]), ...\array_slice($newNodes, $newNodeKey + 1)];
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        $occurrences = array_count_values($parts);
+        $result = [];
+        $pendingText = null;
 
-                if (\count($newNodes) > 1) {
-                    foreach ($newNodes as $newNode) {
-                        $node->insertBefore($newNode);
-                    }
-
-                    $node->detach();
-                }
+        foreach ($parts as $part) {
+            if (isset($replacements[$part]) && 1 === $occurrences[$part]) {
+                $result[] = $pendingText ?? '';
+                $result[] = $replacements[$part];
+                $pendingText = null;
+            } else {
+                $pendingText = ($pendingText ?? '') . $part;
             }
         }
+
+        $result[] = $pendingText ?? '';
+
+        return $result;
     }
 
     /**
-     * The replacements whose key appears in the text, in their order.
-     *
      * @param array<string, Node> $replacements
-     * @param array<string, int>  $keyPositions
-     * @param int[]               $keyLengths
-     *
-     * @return array<string, Node>
      */
-    private function findReplacements(string $text, array $replacements, array $keyPositions, array $keyLengths): array
+    private function removePlaceholders(string $text, array $replacements): string
     {
-        $found = [];
-        $textLength = \strlen($text);
-
-        foreach ($keyLengths as $keyLength) {
-            for ($i = 0; $i + $keyLength <= $textLength; ++$i) {
-                $candidate = substr($text, $i, $keyLength);
-
-                if (isset($keyPositions[$candidate])) {
-                    $found[$keyPositions[$candidate]] = $candidate;
-                }
-            }
+        if (!str_contains($text, $this->placeholderPrefix)) {
+            return $text;
         }
 
-        ksort($found);
-        $result = [];
+        return preg_replace_callback(
+            $this->getPlaceholderPattern(),
+            static fn (array $matches): string => isset($replacements[$matches[1]]) ? '' : $matches[1],
+            $text,
+        ) ?? $text;
+    }
 
-        foreach ($found as $key) {
-            $result[$key] = $replacements[$key];
-        }
-
-        return $result;
+    private function getPlaceholderPattern(): string
+    {
+        return '/(' . $this->placeholderPrefix . '\d+z)/';
     }
 
     /**
@@ -837,7 +870,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                         $isClosed = true;
                     }
                 } else {
-                    $key = uniqid();
+                    $key = $this->newPlaceholderKey();
                     $nodesReplacements[$key] = $currentNode;
                     $this->appendToLiteral($literal, $key, $tracker);
                 }
@@ -909,7 +942,9 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 
     private function rtrimSpaces(string $string): string
     {
-        return (string) preg_replace('/(\s+$)/us', '', $string);
+        // the lookbehind and the possessive quantifier keep this linear, even
+        // without the PCRE JIT
+        return (string) preg_replace('/(?<!\s)\s++$/u', '', $string);
     }
 
     private function trimSpaces(string $string): string

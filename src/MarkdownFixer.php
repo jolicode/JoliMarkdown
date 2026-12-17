@@ -38,6 +38,7 @@ class MarkdownFixer
     private readonly MarkdownParser $markdownParser;
     private readonly DocumentFixer $documentFixer;
     private readonly MarkdownRenderer $markdownRenderer;
+    private readonly LoggerInterface $logger;
 
     public function __construct(
         ?Environment $environment = null,
@@ -72,7 +73,7 @@ class MarkdownFixer
         $htmlConverterEnvironment = new HTMLToMarkdownEnvironment();
         $htmlConverterEnvironment->addConverter(new TableConverter());
         $htmlConverter = new HtmlConverter($htmlConverterEnvironment);
-        $logger ??= new NullLogger();
+        $this->logger = $logger ??= new NullLogger();
         $this->documentFixer = new DocumentFixer([
             new FencedCodeFixer($logger),
             new HtmlBlockFixer($logger, $htmlConverter),
@@ -85,6 +86,13 @@ class MarkdownFixer
 
     public function fix(string $inputMarkdown): string
     {
+        if (!mb_check_encoding($inputMarkdown, 'UTF-8')) {
+            // the parser only accepts UTF-8: invalid bytes are replaced by "?"
+            // so that the fixed markdown differs from the input
+            $this->logger->notice('Invalid UTF-8 bytes replaced');
+            $inputMarkdown = mb_scrub($inputMarkdown, 'UTF-8');
+        }
+
         $document = $this->markdownParser->parse($inputMarkdown);
         $fixedDocument = $this->documentFixer->fix($document);
 
