@@ -190,7 +190,7 @@ final class MarkdownFixerTest extends TestCase
         yield 'block tag in emphasis' => ['*<h1>*', "*<h1>*\n"];
         yield 'block tag in a link text' => ['[<h1>](x)', "[<h1>](/x)\n"];
         yield 'block tag with markdown in emphasis' => ['*a <h2>**x**</h2> c*', "*a <h2>**x**</h2> c*\n"];
-        yield 'footnote emptied by the fixer' => ["[^1]: <x>\n\n[^1]", "[^1]\n\n[^1]:\n"];
+        yield 'footnote made only of HTML' => ["[^1]: <x>\n\n[^1]", "[^1]\n\n[^1]: <x></x>\n"];
         yield 'invalid UTF-8' => ["a\xFF b", "a? b\n"];
     }
 
