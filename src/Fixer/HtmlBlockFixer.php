@@ -33,6 +33,7 @@ use League\CommonMark\Node\Inline\AbstractInline;
 use League\CommonMark\Node\Inline\Text;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Node\StringContainerInterface;
+use League\CommonMark\Util\RegexHelper;
 use League\CommonMark\Util\UrlEncoder;
 use League\CommonMark\Util\Xml;
 use League\HTMLToMarkdown\HtmlConverter;
@@ -50,6 +51,16 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      * for instance): each attempt reparses the whole accumulated HTML.
      */
     private const MAX_CLOSING_ATTEMPTS = 20;
+
+    /**
+     * The characters of HTML kept as is that Markdown could read as the start
+     * of a link, an image or a code span, and their references.
+     */
+    private const INERT_CHARACTERS = [
+        '[' => '&#91;',
+        ']' => '&#93;',
+        '`' => '&#96;',
+    ];
     /**
      * The markdown blocks found between the tags of the html block being
      * fixed, indexed by the placeholder that replaces them in its literal.
@@ -91,48 +102,79 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
+     * Puts the replaced nodes back in place of their placeholders, and returns
+     * the given nodes with each split node replaced by its parts, so that the
+     * following fixers (the TextFixer) apply to them too.
+     *
      * @param iterable<Node>      $nodes
      * @param array<string, Node> $replacements
+     *
+     * @return list<Node>
      */
-    protected function applyReplacementNodes(iterable $nodes, array $replacements): void
+    protected function applyReplacementNodes(iterable $nodes, array $replacements): array
     {
+        $nodes = [...$nodes];
+
         if ([] === $replacements) {
-            return;
+            return array_values($nodes);
         }
+
+        $result = [];
 
         foreach ($nodes as $node) {
             $this->applyReplacementNodes($node->children(), $replacements);
 
             if (!$node instanceof StringContainerInterface) {
+                $result[] = $node;
+
                 continue;
             }
 
             if ($node instanceof FencedCode) {
-                $node->setLiteral($this->removePlaceholders($node->getLiteral(), $replacements));
+                // the blocks can not be put back in code: their placeholders are dropped
+                $parts = $this->splitPlaceholders($node->getLiteral(), $replacements);
+                $node->setLiteral(implode('', array_filter($parts, 'is_string')));
+                $result[] = $node;
 
                 continue;
             }
 
-            $newNodes = [];
-            $className = $node::class;
+            $parts = $this->splitPlaceholders($node->getLiteral(), $replacements);
 
-            foreach ($this->splitPlaceholders($node->getLiteral(), $replacements) as $part) {
-                $newNodes[] = $part instanceof Node ? $part : new $className($part);
+            if (\count($parts) < 2) {
+                $result[] = $node;
+
+                continue;
             }
 
-            if (\count($newNodes) > 1) {
-                foreach ($newNodes as $newNode) {
-                    $node->insertBefore($newNode);
+            foreach ($parts as $part) {
+                if ('' === $part) {
+                    // an empty node would only hide the actual neighbours of the others
+                    continue;
                 }
 
-                $node->detach();
+                if ($part instanceof Node) {
+                    // a node put back is visited by the loop over its former
+                    // siblings: walking it again here would cost a time
+                    // quadratic in the depth of nested replacements
+                    $node->insertBefore($part);
+
+                    continue;
+                }
+
+                // a clone keeps the constructor arguments (HtmlBlock type) and the data
+                $text = clone $node;
+                $text->setLiteral($part);
+                $node->insertBefore($text);
+                $result[] = $text;
             }
+
+            $node->detach();
         }
+
+        return $result;
     }
 
-    /**
-     * A new placeholder, to stand for a node in the literal of an html tag.
-     */
     protected function newPlaceholderKey(): string
     {
         return $this->placeholderPrefix . ++$this->placeholderCount . 'z';
@@ -280,6 +322,14 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                         }
                     }
                 }
+            } elseif (\in_array($element->tagName, ['a', 'code', 'em', 'strong'], true) && $this->containsBlockReplacement($element)) {
+                // a markdown block can not go in an inline node: kept as HTML (see below)
+                $node = null;
+            } elseif (\in_array($element->tagName, ['a', 'img'], true) && $this->hasUnsafeUrl($element)) {
+                // a "javascript:" link would become active markdown, while its HTML
+                // is neutralized by renderers configured with "html_input: escape"
+                $html = $this->saveInertHtml($element);
+                $node = false !== $html ? new InlineCommonmarkContainer($html) : null;
             } elseif ('a' === $element->tagName) {
                 if (!isset($attributes['href'])) {
                     $this->logger->notice('Link without href attribute');
@@ -324,16 +374,29 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             if (null === $node && null !== $element->ownerDocument) {
                 $elementXml = $element->ownerDocument->saveXML($element);
                 $elementHtml = $element->ownerDocument->saveHTML($element);
+                // what is written back as HTML: its text may land in an inline context
+                $inertXml = $this->saveInertHtml($element, true);
+                $inertHtml = $this->saveInertHtml($element);
 
-                if (false !== $elementHtml && false !== $elementXml) {
+                if (false !== $elementHtml && false !== $elementXml && false !== $inertHtml && false !== $inertXml) {
                     // html-to-markdown >= 5.1.3 drops the tags inside a pre or a code: keep their HTML from the DOM instead
                     $hasCode = \in_array($element->tagName, ['pre', 'code'], true)
                         || $element->getElementsByTagName('pre')->length > 0
                         || $element->getElementsByTagName('code')->length > 0;
                     $converted = match (true) {
-                        $hasCode => $elementXml,
+                        $hasCode => $inertXml,
                         // With libxml >= 2.14, html-to-markdown leaves its wrapper around what goes in <head> (thephpleague/html-to-markdown#263)
-                        \in_array($element->tagName, ['base', 'link', 'meta', 'script', 'style', 'title'], true) => $elementHtml,
+                        \in_array($element->tagName, ['base', 'link', 'meta', 'script', 'style', 'title'], true) => $inertHtml,
+                        // html-to-markdown decodes the entities of the text it keeps as HTML, and leaves
+                        // the text of table cells unescaped: "&lt;img&gt;" or "[a](javascript:...)" would become live
+                        $this->hasTextUnsafeToConvert($element) => $inertHtml,
+                        // it copies the attribute values of the tags it keeps as is: these
+                        // could hold markdown, if commonmark does not see these tags as HTML
+                        $this->hasAttributeUnsafeToConvert($element) => $inertHtml,
+                        // html-to-markdown would turn a "javascript:" link into active markdown
+                        $this->hasUnsafeUrl($element) => $inertHtml,
+                        // a markdown block found between the tags can not go in an inline node
+                        $this->containsBlockReplacement($element) => $inertHtml,
                         default => $this->htmlConverter->convert($elementHtml),
                     };
 
@@ -347,7 +410,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                         if (\in_array($matches[1], ['br', 'hr', 'source'])) {
                             $converted = $elementXml;
                         } else {
-                            $converted = $elementHtml;
+                            $converted = $inertHtml;
                         }
                     }
 
@@ -370,6 +433,172 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
+     * Serializes an element kept as HTML so that it stays inert even if it
+     * lands in an inline context, where it is parsed as Markdown, or if
+     * commonmark does not see its tags as HTML: the characters that could
+     * start a link, an image, a code span or attributes are encoded as
+     * character references, which render the same everywhere, in its texts
+     * and its attribute values, along with the newlines of the latter.
+     */
+    protected function saveInertHtml(\DOMElement $element, bool $asXml = false): string|false
+    {
+        $document = $element->ownerDocument;
+
+        if (null === $document) {
+            return false;
+        }
+
+        // the random prefix of the placeholders can not be in the input
+        $marker = $this->placeholderPrefix . 'c';
+        $encode = static fn (array $matches): string => $marker . \ord($matches[0]) . 'z';
+        $changed = [];
+        $xpath = new \DOMXPath($document);
+
+        foreach ($xpath->query('descendant-or-self::*/@* | .//text() | .//comment()', $element) ?: [] as $node) {
+            $value = (string) $node->nodeValue;
+
+            if ($node instanceof \DOMAttr) {
+                $newValue = (string) preg_replace_callback('/[\n\r`{\[\]]/', $encode, $value);
+            } elseif ($node instanceof \DOMComment) {
+                $newValue = $this->inertCommentData($value);
+            } elseif (
+                $node instanceof \DOMText
+                // raw text elements do not decode character references
+                && !\in_array(strtolower((string) $node->parentNode?->nodeName), ['script', 'style'], true)
+            ) {
+                // a brace after an emphasis would give it attributes
+                $newValue = (string) preg_replace_callback('/[`\[\]]|(?<=[*_])\{/', $encode, $value);
+            } else {
+                continue;
+            }
+
+            if ($newValue !== $value) {
+                $changed[] = [$node, $value];
+                $node->nodeValue = $newValue;
+            }
+        }
+
+        $html = $asXml ? $document->saveXML($element) : $document->saveHTML($element);
+
+        // the DOM is left as it was found
+        foreach ($changed as [$node, $value]) {
+            $node->nodeValue = $value;
+        }
+
+        if (false === $html || [] === $changed) {
+            return $html;
+        }
+
+        return strtr($html, [
+            $marker . '10z' => '&#10;',
+            $marker . '13z' => '&#13;',
+            $marker . '91z' => '&#91;',
+            $marker . '93z' => '&#93;',
+            $marker . '96z' => '&#96;',
+            $marker . '123z' => '&#123;',
+        ]);
+    }
+
+    /**
+     * Encodes a text (whose Markdown escapes are consumed) for an HTML literal
+     * that may land in an inline context, like saveInertHtml().
+     */
+    protected function encodeInertText(string $text): string
+    {
+        $text = strtr(htmlspecialchars($text, \ENT_NOQUOTES), self::INERT_CHARACTERS);
+
+        return (string) preg_replace('/(?<=[*_])\{/', '&#123;', $text);
+    }
+
+    /**
+     * Encodes an attribute value written back as HTML, like saveInertHtml().
+     */
+    protected function encodeInertAttribute(string $value): string
+    {
+        return strtr(Xml::escape($value), self::INERT_CHARACTERS + [
+            '{' => '&#123;',
+            "\n" => '&#10;',
+            "\r" => '&#13;',
+        ]);
+    }
+
+    /**
+     * Keeps the data of a comment inside it: "<!-->" and "<!--->" are whole
+     * comments, and "--!>" closes one, for commonmark or the browsers.
+     */
+    protected function inertCommentData(string $data): string
+    {
+        if (str_starts_with($data, '>') || str_starts_with($data, '->')) {
+            $data = ' ' . $data;
+        }
+
+        return str_replace('--!>', '-- !>', $data);
+    }
+
+    /**
+     * Whether the element holds a markdown block found between the tags.
+     */
+    protected function containsBlockReplacement(\DOMElement $element): bool
+    {
+        $text = (string) $element->textContent;
+
+        foreach ($this->splitPlaceholders($text) as $part) {
+            if ($part instanceof AbstractBlock) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether some text of the element contains a character that
+     * html-to-markdown could turn into active HTML or markdown.
+     */
+    protected function hasTextUnsafeToConvert(\DOMElement $element): bool
+    {
+        $text = (string) $element->textContent;
+
+        return false !== strpbrk($text, '<>&[]`') || 1 === preg_match('/[*_]\{/', $text);
+    }
+
+    /**
+     * Whether an attribute value of the element, or of a descendant, holds a
+     * character that INERT_CHARACTERS lists, a brace or a newline.
+     */
+    protected function hasAttributeUnsafeToConvert(\DOMElement $element): bool
+    {
+        foreach ((new \DOMXPath($element->ownerDocument ?? new \DOMDocument()))->query('descendant-or-self::*/@*', $element) ?: [] as $attribute) {
+            if (false !== strpbrk((string) $attribute->nodeValue, "[]`{\n\r")) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the element, or a descendant, is a link or an image whose URL is
+     * unsafe for commonmark ("javascript:", "vbscript:", "file:", "data:").
+     */
+    protected function hasUnsafeUrl(\DOMElement $element): bool
+    {
+        foreach (['a' => 'href', 'img' => 'src'] as $tagName => $attribute) {
+            $elements = $element->tagName === $tagName ? [$element] : $element->getElementsByTagName($tagName);
+
+            foreach ($elements as $child) {
+                if ($child->hasAttribute($attribute) && RegexHelper::isLinkPotentiallyUnsafe($child->getAttribute($attribute))) {
+                    $this->logger->notice(\sprintf('<%s> with an unsafe URL kept as HTML', $tagName));
+
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Whether the element has block children: markdown blocks found between
      * its tags, or HTML block elements that are converted to markdown blocks.
      */
@@ -380,7 +609,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                 return true;
             }
 
-            if ($child instanceof \DOMText && \count($this->splitReplacements((string) $child->nodeValue)) > 1) {
+            if ($child instanceof \DOMText && \count($this->splitPlaceholders((string) $child->nodeValue)) > 1) {
                 return true;
             }
         }
@@ -406,7 +635,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         foreach ($element->childNodes as $key => $child) {
             if ($child instanceof \DOMText) {
                 // restore the markdown blocks found between the tags
-                foreach ($this->splitReplacements((string) $child->nodeValue) as $part) {
+                foreach ($this->splitPlaceholders((string) $child->nodeValue) as $part) {
                     if ($part instanceof Node) {
                         $childNodes[] = $part;
                     } elseif ('' !== $this->trimSpaces($part)) {
@@ -453,23 +682,6 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         $nodes[] = new HtmlWrapperTag('</div>');
 
         return $nodes;
-    }
-
-    /**
-     * Splits a text around the placeholders of the markdown blocks found
-     * between the tags of the html block, which are replaced by these blocks.
-     *
-     * @return array<Node|string>
-     */
-    protected function splitReplacements(string $text): array
-    {
-        if ([] === $this->nodesReplacements || !str_contains($text, $this->placeholderPrefix)) {
-            return [$text];
-        }
-
-        $parts = preg_split($this->getPlaceholderPattern(), $text, -1, \PREG_SPLIT_DELIM_CAPTURE) ?: [$text];
-
-        return array_map(fn (string $part): Node|string => $this->nodesReplacements[$part] ?? $part, $parts);
     }
 
     protected function appendChildElementsAsChildNodes(\DOMNode $element, Node $node, bool $canConvertStyledDiv = true): ?Node
@@ -572,7 +784,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     protected function createCommentNode(string $text): Node
     {
         $node = new HtmlBlock(HtmlBlock::TYPE_2_COMMENT);
-        $node->setLiteral($text);
+        $node->setLiteral($this->inertCommentData($text));
 
         return $node;
     }
@@ -609,15 +821,25 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             $literal = \sprintf('<div%s>%s</div>', $attributes, $literal);
         }
 
-        $dom = new \DOMDocument();
-        libxml_use_internal_errors(true);
-        $dom->loadHTML('<?xml encoding="UTF-8"><div>' . $literal . '</div>', \LIBXML_HTML_NOIMPLIED | \LIBXML_HTML_NODEFDTD);
-        $documentElement = $dom->documentElement;
+        // a key after the literal tells whether it ends in a text, and not
+        // in an open attribute, comment or raw text element
+        $endKey = $this->newPlaceholderKey();
+        $dom = self::loadInDiv($literal . $endKey);
+        $documentElement = self::wrapperDiv($dom);
 
         if (null === $documentElement) {
             $this->removeNodes($nodes);
 
             return [];
+        }
+
+        if (!$this->placeholdersAreOnlyInText($dom, (string) $literal, $endKey)) {
+            // a markdown node whose placeholder landed in an attribute or a
+            // comment can not be put back, and the HTML around it would not
+            // be the same: the input is left as it is
+            $this->logger->info('HTML with an open attribute or comment kept as is');
+
+            return null;
         }
 
         $fixedNodes = $this->buildNodeFromDomElement(
@@ -657,6 +879,98 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         $this->removeNodes($nodes);
 
         return $fixedNodes;
+    }
+
+    /**
+     * Whether no placeholder is out of the texts of the DOM, where they are
+     * put back: in a tag or attribute name, an attribute value, a comment or
+     * a raw text element, or dropped with the end of the literal. The end key
+     * is removed from the text it is in.
+     */
+    protected function placeholdersAreOnlyInText(\DOMDocument $dom, string $literal, string $endKey): bool
+    {
+        $xpath = new \DOMXPath($dom);
+        $prefix = '"' . $this->placeholderPrefix . '"';
+        $outOfText = $xpath->query(\sprintf(
+            '//*[contains(name(), %1$s)] | //@*[contains(name(), %1$s) or contains(., %1$s)] | //comment()[contains(., %1$s)] | //processing-instruction()[contains(., %1$s)]'
+            . ' | //text()[contains(., %1$s)][ancestor::script or ancestor::style or ancestor::textarea or ancestor::title or ancestor::xmp or ancestor::iframe or ancestor::noembed or ancestor::noframes or ancestor::noscript or ancestor::plaintext]',
+            $prefix,
+        ));
+
+        if (false === $outOfText || $outOfText->length > 0) {
+            return false;
+        }
+
+        $texts = $xpath->query(\sprintf('//text()[contains(., "%s")]', $endKey)) ?: [];
+
+        foreach ($texts as $text) {
+            $text->nodeValue = str_replace($endKey, '', (string) $text->nodeValue);
+        }
+
+        // libxml drops what is past the depth it stops at; any other reason
+        // (an unclosed attribute, comment or doctype, depending on the libxml
+        // version) could hide a placeholder
+        return \count($texts) > 0 || self::depth($dom) >= self::maxDepth();
+    }
+
+    /**
+     * The depth of the deepest element of the DOM.
+     */
+    protected static function depth(\DOMDocument $dom): int
+    {
+        $maxDepth = 0;
+        $stack = null !== $dom->documentElement ? [[$dom->documentElement, 1]] : [];
+
+        while ([] !== $stack) {
+            [$element, $depth] = array_pop($stack);
+            $maxDepth = max($maxDepth, $depth);
+
+            foreach ($element->childNodes as $child) {
+                if ($child instanceof \DOMElement) {
+                    $stack[] = [$child, $depth + 1];
+                }
+            }
+        }
+
+        return $maxDepth;
+    }
+
+    /**
+     * The depth libxml stops at, which depends on its version.
+     */
+    protected static function maxDepth(): int
+    {
+        static $maxDepth = null;
+
+        if (null === $maxDepth) {
+            $maxDepth = self::depth(self::loadInDiv(str_repeat('<b>', 5000)));
+        }
+
+        return $maxDepth;
+    }
+
+    /**
+     * Parses the HTML in a div. The html and body elements are implied:
+     * without them, libxml 2.14 and later drop what follows a closing tag
+     * that closes the div.
+     */
+    protected static function loadInDiv(string $html): \DOMDocument
+    {
+        $dom = new \DOMDocument();
+        libxml_use_internal_errors(true);
+        $dom->loadHTML('<?xml encoding="UTF-8"><div>' . $html . '</div>', \LIBXML_HTML_NODEFDTD);
+
+        return $dom;
+    }
+
+    /**
+     * The div that loadInDiv() put the HTML in.
+     */
+    protected static function wrapperDiv(\DOMDocument $dom): ?\DOMElement
+    {
+        $wrapper = $dom->getElementsByTagName('body')->item(0)?->firstElementChild;
+
+        return $wrapper instanceof \DOMElement && 'div' === $wrapper->nodeName ? $wrapper : null;
     }
 
     protected function removeNode(Node $node): void
@@ -759,64 +1073,39 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
-     * Splits a text around the placeholders of the replacements, in a single
-     * pass whatever the number of replacements. A placeholder found more
-     * than once in the text stays as is, its node cannot be in two places.
+     * Splits a text around the placeholders of the replacements (by default,
+     * the markdown blocks of the html block being fixed). A placeholder found
+     * twice stays as is: its node can not be in two places.
      *
-     * @param array<string, Node> $replacements
+     * @param array<string, Node>|null $replacements
      *
-     * @return array<Node|string>
+     * @return array<Node|string> texts and nodes, alternately, starting and ending with a text
      */
-    private function splitPlaceholders(string $text, array $replacements): array
+    protected function splitPlaceholders(string $text, ?array $replacements = null): array
     {
-        if (!str_contains($text, $this->placeholderPrefix)) {
+        $replacements ??= $this->nodesReplacements;
+
+        if ([] === $replacements || !str_contains($text, $this->placeholderPrefix)) {
             return [$text];
         }
 
-        $parts = preg_split($this->getPlaceholderPattern(), $text, -1, \PREG_SPLIT_DELIM_CAPTURE);
-
-        if (false === $parts) {
-            return [$text];
-        }
-
+        $parts = preg_split('/(' . $this->placeholderPrefix . '\d+z)/', $text, -1, \PREG_SPLIT_DELIM_CAPTURE) ?: [$text];
         $occurrences = array_count_values($parts);
         $result = [];
-        $pendingText = null;
+        $pendingText = '';
 
         foreach ($parts as $part) {
             if (isset($replacements[$part]) && 1 === $occurrences[$part]) {
-                $result[] = $pendingText ?? '';
-                $result[] = $replacements[$part];
-                $pendingText = null;
+                array_push($result, $pendingText, $replacements[$part]);
+                $pendingText = '';
             } else {
-                $pendingText = ($pendingText ?? '') . $part;
+                $pendingText .= $part;
             }
         }
 
-        $result[] = $pendingText ?? '';
+        $result[] = $pendingText;
 
         return $result;
-    }
-
-    /**
-     * @param array<string, Node> $replacements
-     */
-    private function removePlaceholders(string $text, array $replacements): string
-    {
-        if (!str_contains($text, $this->placeholderPrefix)) {
-            return $text;
-        }
-
-        return preg_replace_callback(
-            $this->getPlaceholderPattern(),
-            static fn (array $matches): string => isset($replacements[$matches[1]]) ? '' : $matches[1],
-            $text,
-        ) ?? $text;
-    }
-
-    private function getPlaceholderPattern(): string
-    {
-        return '/(' . $this->placeholderPrefix . '\d+z)/';
     }
 
     /**
@@ -890,7 +1179,8 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         }
 
         if (null !== $fixedNodes) {
-            $this->applyReplacementNodes($fixedNodes, $nodesReplacements);
+            // the parts of the split nodes go through the fixers that follow
+            $fixedNodes = $this->applyReplacementNodes($fixedNodes, $nodesReplacements);
         }
 
         return $fixedNodes;
@@ -923,7 +1213,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             } elseif (false === $value) {
                 continue;
             } else {
-                $result .= ' ' . $key . '="' . Xml::escape((string) $value) . '"';
+                $result .= ' ' . $key . '="' . $this->encodeInertAttribute((string) $value) . '"';
             }
         }
 

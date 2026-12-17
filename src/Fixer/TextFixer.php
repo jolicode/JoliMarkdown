@@ -11,7 +11,10 @@
 
 namespace JoliMarkdown\Fixer;
 
+use JoliMarkdown\Parser\Inline\GithubAlertMarkerParser;
+use League\CommonMark\Extension\CommonMark\Node\Block\BlockQuote;
 use League\CommonMark\Extension\CommonMark\Node\Inline\HtmlInline;
+use League\CommonMark\Node\Block\Paragraph;
 use League\CommonMark\Node\Inline\Text;
 use League\CommonMark\Node\Node;
 
@@ -40,7 +43,8 @@ class TextFixer extends AbstractFixer implements FixerInterface
                 '/</u',
                 '/>/u',
                 '/\\\\/',
-                '/([\[\]])/',
+                // a code span, or attributes (with the attributes extension)
+                '/([`{])/',
             ], [
                 '&amp;',
                 '&nbsp;',
@@ -50,6 +54,10 @@ class TextFixer extends AbstractFixer implements FixerInterface
                 '\\\\$1',
             ], $node->getLiteral());
 
+            if (null !== $literal) {
+                $literal = $this->escapeBrackets($node, $literal);
+            }
+
             if ($literal !== $node->getLiteral() && null !== $literal) {
                 $node->setLiteral($literal);
             }
@@ -58,6 +66,28 @@ class TextFixer extends AbstractFixer implements FixerInterface
         }
 
         return null;
+    }
+
+    /**
+     * Escapes every bracket, so that text never turns into a link, an image,
+     * a footnote or a task list marker. Only an unescaped GitHub alert marker,
+     * like "[!NOTE]" alone on the first line of a blockquote, is kept as is:
+     * no reference definition is ever written back, so it can not become a
+     * link.
+     */
+    private function escapeBrackets(Text $node, string $literal): string
+    {
+        if (
+            $node->data->get(GithubAlertMarkerParser::DATA_KEY, false)
+            && null === $node->previous()
+            && ($paragraph = $node->parent()) instanceof Paragraph
+            && null === $paragraph->previous()
+            && $paragraph->parent() instanceof BlockQuote
+        ) {
+            return $literal;
+        }
+
+        return (string) preg_replace('/([\[\]])/', '\\\\$1', $literal);
     }
 
     private function fixBrokenAbbr(Text $node): ?HtmlInline

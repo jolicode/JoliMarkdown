@@ -48,7 +48,7 @@ class HtmlInlineFixer extends HtmlBlockFixer
 
     protected function createCommentNode(string $text): Node
     {
-        return new HtmlInline('<!--' . $text . '-->');
+        return new HtmlInline('<!--' . $this->inertCommentData($text) . '-->');
     }
 
     /**
@@ -95,7 +95,8 @@ class HtmlInlineFixer extends HtmlBlockFixer
                         $isClosed = true;
                     }
                 } elseif ($currentNode instanceof Text) {
-                    $this->appendToLiteral($literal, htmlspecialchars($currentNode->getLiteral(), \ENT_NOQUOTES), $tracker);
+                    // the literal may be kept as is (see fixAndReplace())
+                    $this->appendToLiteral($literal, $this->encodeInertText($currentNode->getLiteral()), $tracker);
                     $closingNodes[] = $currentNode;
                 } else {
                     $key = $this->newPlaceholderKey();
@@ -116,7 +117,8 @@ class HtmlInlineFixer extends HtmlBlockFixer
         );
 
         if (null !== $fixedNodes) {
-            $this->applyReplacementNodes($fixedNodes, $nodesReplacements);
+            // the parts of the split nodes go through the fixers that follow
+            $fixedNodes = $this->applyReplacementNodes($fixedNodes, $nodesReplacements);
         }
 
         return $fixedNodes;

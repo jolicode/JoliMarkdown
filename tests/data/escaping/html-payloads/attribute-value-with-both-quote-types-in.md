@@ -1,0 +1,1 @@
+<p><strong data-x='"} &#39;} &lt;img src=x onerror=alert(1)&gt; {x="'>t</strong></p>

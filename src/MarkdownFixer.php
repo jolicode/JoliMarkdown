@@ -16,6 +16,7 @@ use JoliMarkdown\Fixer\HtmlBlockFixer;
 use JoliMarkdown\Fixer\HtmlInlineFixer;
 use JoliMarkdown\Fixer\ImageFixer;
 use JoliMarkdown\Fixer\LinkFixer;
+use JoliMarkdown\Fixer\LinkPrefixEscaper;
 use JoliMarkdown\Fixer\TextFixer;
 use JoliMarkdown\Renderer\MarkdownRenderer;
 use League\CommonMark\Environment\Environment;
@@ -37,6 +38,7 @@ class MarkdownFixer
 
     private readonly MarkdownParser $markdownParser;
     private readonly DocumentFixer $documentFixer;
+    private readonly LinkPrefixEscaper $linkPrefixEscaper;
     private readonly MarkdownRenderer $markdownRenderer;
     private readonly LoggerInterface $logger;
 
@@ -74,6 +76,7 @@ class MarkdownFixer
         $htmlConverterEnvironment->addConverter(new TableConverter());
         $htmlConverter = new HtmlConverter($htmlConverterEnvironment);
         $this->logger = $logger ??= new NullLogger();
+        $this->linkPrefixEscaper = new LinkPrefixEscaper();
         $this->documentFixer = new DocumentFixer([
             new FencedCodeFixer($logger),
             new HtmlBlockFixer($logger, $htmlConverter),
@@ -95,6 +98,7 @@ class MarkdownFixer
 
         $document = $this->markdownParser->parse($inputMarkdown);
         $fixedDocument = $this->documentFixer->fix($document);
+        $this->linkPrefixEscaper->escape($fixedDocument);
 
         return $this->markdownRenderer->renderDocument($fixedDocument)->getContent();
     }

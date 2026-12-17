@@ -21,8 +21,10 @@ use League\CommonMark\Extension\Footnote\Node\FootnoteRef;
 use League\CommonMark\Node\Block\Document;
 use League\CommonMark\Node\Block\Paragraph;
 use League\CommonMark\Node\Node;
+use League\CommonMark\Reference\ReferenceParser;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
 use League\CommonMark\Renderer\NodeRendererInterface;
+use League\CommonMark\Util\RegexHelper;
 
 final class FootnoteRenderer implements NodeRendererInterface
 {
@@ -84,6 +86,13 @@ final class FootnoteRenderer implements NodeRendererInterface
 
         $otherBlocks = [] !== $blocks ? trim($childRenderer->renderNodes($blocks), "\n") : '';
 
+        if ('' !== $firstLine && $this->definesUnsafeLink($definition . ' ' . $firstLine)) {
+            // without the footnote extension, it would define a link to an
+            // unsafe URL: it is written on the next lines, after a blank line
+            $otherBlocks = $firstLine . ('' !== trim($otherBlocks) ? "\n\n" . $otherBlocks : '');
+            $firstLine = '';
+        }
+
         if ('' !== $firstLine) {
             $definition .= ' ' . $firstLine;
         }
@@ -95,12 +104,40 @@ final class FootnoteRenderer implements NodeRendererInterface
                 explode("\n", $otherBlocks),
             ));
 
-            // a blank line separates it from the next definition
-            return $definition . ('' !== $firstLine ? "\n\n" : "\n") . $indented . "\n";
+            // a blank line separates it from the next definition, and from
+            // the label when the following lines would define a link with it
+            $separator = '' !== $firstLine || $this->definesUnsafeLink($definition . "\n" . $indented) ? "\n\n" : "\n";
+
+            return $definition . $separator . $indented . "\n";
         }
 
         // an emptied footnote is kept, so that its references still resolve
         return $definition;
+    }
+
+    /**
+     * Whether the paragraph starting the markdown is read as the definition
+     * of a link to an unsafe URL, where the footnote extension is not enabled.
+     */
+    private function definesUnsafeLink(string $markdown): bool
+    {
+        $parser = new ReferenceParser();
+
+        foreach (explode("\n", $markdown) as $line) {
+            if ('' === trim($line)) {
+                break;
+            }
+
+            $parser->parse(ltrim($line));
+        }
+
+        foreach ($parser->getReferences() as $reference) {
+            if (RegexHelper::isLinkPotentiallyUnsafe($reference->getDestination())) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function isAnonymous(Footnote $node): bool

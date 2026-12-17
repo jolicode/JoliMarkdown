@@ -15,6 +15,7 @@ namespace JoliMarkdown;
 
 use JoliMarkdown\Node\Block\CommonmarkContainer as BlockCommonmarkContainer;
 use JoliMarkdown\Node\Inline\CommonmarkContainer as InlineCommonmarkContainer;
+use JoliMarkdown\Parser\Inline\GithubAlertMarkerParser;
 use JoliMarkdown\Renderer\Block\BlockQuoteRenderer;
 use JoliMarkdown\Renderer\Block\CommonmarkContainerRenderer as BlockCommonmarkContainerRenderer;
 use JoliMarkdown\Renderer\Block\DocumentRenderer;
@@ -134,6 +135,8 @@ final class MarkdownRendererExtension implements ExtensionInterface, Configurabl
         $environment->addInlineParser(new AutolinkParser(), 50);
         $environment->addInlineParser(new HtmlInlineParser(), 40);
         $environment->addInlineParser(new CloseBracketParser(), 30);
+        // before the opening bracket parser
+        $environment->addInlineParser(new GithubAlertMarkerParser(), 25);
         $environment->addInlineParser(new OpenBracketParser(), 20);
         $environment->addInlineParser(new BangParser(), 10);
         $environment->addInlineParser(new TaskListItemMarkerParser(), 35);

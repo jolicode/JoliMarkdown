@@ -14,7 +14,6 @@ declare(strict_types=1);
 namespace JoliMarkdown\Tests;
 
 use JoliMarkdown\MarkdownFixer;
-use League\CommonMark\CommonMarkConverter;
 use League\CommonMark\Environment\Environment;
 use League\CommonMark\Extension\Attributes\AttributesExtension;
 use League\CommonMark\Extension\CommonMark\CommonMarkCoreExtension;
@@ -101,45 +100,6 @@ final class MarkdownFixerTest extends TestCase
     }
 
     /**
-     * Code contents containing backticks must not close their code block or
-     * code span early, which would turn inert code into live markdown or HTML.
-     */
-    #[DataProvider('codeDelimitersProvider')]
-    public function testCodeDelimitersKeepCodeInert(string $inputMarkdown, bool $sameHtml): void
-    {
-        $converter = new CommonMarkConverter();
-        $fixedMarkdown = $this->markdownFixer->fix($inputMarkdown);
-
-        static::assertSame($fixedMarkdown, $this->markdownFixer->fix($fixedMarkdown), 'The fixer must be idempotent');
-
-        $inputHtml = $converter->convert($inputMarkdown)->getContent();
-        $fixedHtml = $converter->convert($fixedMarkdown)->getContent();
-
-        static::assertStringNotContainsString('<img', $inputHtml);
-        static::assertStringNotContainsString('<img', $fixedHtml);
-
-        if ($sameHtml) {
-            static::assertSame($inputHtml, $fixedHtml);
-        }
-    }
-
-    public static function codeDelimitersProvider(): iterable
-    {
-        yield 'fenced code containing a fence' => ["````\n```\n<img src=x onerror=alert(1)>\n```\n````\n", true];
-        yield 'tilde fenced code containing a fence' => ["~~~\n````\n<img src=x onerror=alert(1)>\n````\n~~~\n", true];
-        yield 'indented code containing a fence' => ["    ```\n    <img src=x onerror=alert(1)>\n    ```\n", true];
-        yield 'fenced code in a blockquote' => ["> ````php\n> ```\n> <img src=x onerror=alert(1)>\n> ```\n> ````\n", true];
-        yield 'code span containing backticks' => ["a `` x` <img src=x onerror=alert(1)> `y `` b\n", true];
-        yield 'code span starting and ending with backticks' => ["a ``` ``<img src=x onerror=alert(1)>`` ``` b\n", true];
-        yield 'code span padded with spaces' => ["a `  <img src=x onerror=alert(1)>  ` b\n", true];
-        // the HTML converted to markdown differs by whitespace only (the line endings of the code)
-        yield 'html code containing backticks' => ["<p><code>x` &lt;img src=x onerror=alert(1)&gt; `y</code></p>\n", false];
-        yield 'html code containing a line ending' => ["<p><code>x\n&lt;div&gt;&lt;img src=x onerror=alert(1)&gt;</code></p>\n", false];
-        yield 'html pre containing a fence' => ["<pre><code>```\n&lt;img src=x onerror=alert(1)&gt;\n```</code></pre>\n", false];
-        yield 'html pre with a backtick in its language' => ["<pre><code class=\"language-a`b\">```\n&lt;img src=x onerror=alert(1)&gt;\n```</code></pre>\n", false];
-    }
-
-    /**
      * Only URLs whose host is exactly an internal domain are made relative,
      * and only when the result is a path of the site.
      */
@@ -173,25 +133,13 @@ final class MarkdownFixerTest extends TestCase
     }
 
     /**
-     * Small inputs that used to throw: the fixer must return Markdown, and
-     * fixing it again must not change it.
+     * The parser only accepts UTF-8: invalid bytes must not make the fixer throw.
+     * Other small inputs that used to throw are in tests/data/escaping/unexpected-inputs.
      */
-    #[DataProvider('unexpectedInputProvider')]
-    public function testUnexpectedInputDoesNotThrow(string $input, string $expectedMarkdown): void
+    public function testInvalidUtf8DoesNotThrow(): void
     {
-        $fixedMarkdown = $this->markdownFixer->fix($input);
-
-        static::assertSame($expectedMarkdown, $fixedMarkdown);
-        static::assertSame($fixedMarkdown, $this->markdownFixer->fix($fixedMarkdown));
-    }
-
-    public static function unexpectedInputProvider(): iterable
-    {
-        yield 'block tag in emphasis' => ['*<h1>*', "*<h1>*\n"];
-        yield 'block tag in a link text' => ['[<h1>](x)', "[<h1>](/x)\n"];
-        yield 'block tag with markdown in emphasis' => ['*a <h2>**x**</h2> c*', "*a <h2>**x**</h2> c*\n"];
-        yield 'footnote made only of HTML' => ["[^1]: <x>\n\n[^1]", "[^1]\n\n[^1]: <x></x>\n"];
-        yield 'invalid UTF-8' => ["a\xFF b", "a? b\n"];
+        static::assertSame("a? b\n", $this->markdownFixer->fix("a\xFF b"));
+        static::assertSame("a? b\n", $this->markdownFixer->fix("a? b\n"));
     }
 
     public static function dataProvider(): iterable

@@ -122,6 +122,12 @@ final class PerformanceTest extends TestCase
             'a ' . str_repeat("*e* `c` [l](/x)\n", 4000),
         ];
 
+        // the text before each link is checked for a "!" or a "^"
+        yield 'inline tag holding links preceded by text' => [
+            '<span>' . str_repeat('x [l](/x) ', 10000) . '</span>',
+            str_repeat('x [l](/x) ', 9999) . "x [l](/x)\n",
+        ];
+
         // each tag holds an emphasis holding the next tag: the nodes built
         // for the deeper ones used to be visited again by each enclosing one
         yield 'unclosed inline tags in nested emphasis' => [
@@ -200,13 +206,14 @@ final class PerformanceTest extends TestCase
 
     /**
      * The number of nested spans that libxml keeps, out of $count, when it
-     * parses them inside a div, as HtmlBlockFixer::fixAndReplace() does.
+     * parses them inside a div, in implied html and body elements, as
+     * HtmlBlockFixer::fixAndReplace() does.
      */
     private static function countSpansKeptByLibxml(int $count): int
     {
         $dom = new \DOMDocument();
         $previous = libxml_use_internal_errors(true);
-        $dom->loadHTML('<?xml encoding="UTF-8"><div>' . str_repeat('<span>a ', $count) . '</div>', \LIBXML_HTML_NOIMPLIED | \LIBXML_HTML_NODEFDTD);
+        $dom->loadHTML('<?xml encoding="UTF-8"><div>' . str_repeat('<span>a ', $count) . '</div>', \LIBXML_HTML_NODEFDTD);
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
 

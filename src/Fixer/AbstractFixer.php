@@ -21,8 +21,7 @@ abstract class AbstractFixer
     }
 
     /**
-     * Whether the URL has a scheme (RFC 3986), like "https:", "mailto:",
-     * "tel:" or "data:".
+     * Whether the URL has a scheme (RFC 3986), like "https:" or "data:".
      */
     protected function hasScheme(string $url): bool
     {
@@ -59,10 +58,8 @@ abstract class AbstractFixer
     }
 
     /**
-     * Whether the URL is a bare relative path ("images/image.jpg") that has
-     * to be made relative to the root of the site by prefixing it with "/".
-     * URLs with a scheme, root-relative or protocol-relative URLs, fragments
-     * and queries are left untouched.
+     * Whether the URL is a bare relative path ("images/image.jpg"), to be
+     * prefixed with "/": not a scheme, an absolute path, a fragment or a query.
      */
     protected function needsRootPrefix(string $url): bool
     {

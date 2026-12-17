@@ -1,0 +1,1 @@
+<p><b>see ^[javascript:alert(1)]</b></p>

@@ -1,0 +1,1 @@
+<table><tr><td>[clic](javascript:alert(1))</td></tr></table>

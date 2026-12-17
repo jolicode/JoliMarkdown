@@ -15,7 +15,11 @@ namespace JoliMarkdown\Renderer\Inline;
 
 use JoliMarkdown\Renderer\AttributesTrait;
 use JoliMarkdown\Renderer\MarkdownEscaper;
+use League\CommonMark\Extension\CommonMark\Node\Inline\Code;
+use League\CommonMark\Extension\CommonMark\Node\Inline\HtmlInline;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Image;
+use League\CommonMark\Node\Inline\Newline;
+use League\CommonMark\Node\Inline\Text;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
 use League\CommonMark\Renderer\NodeRendererInterface;
@@ -45,11 +49,7 @@ final class ImageRenderer implements NodeRendererInterface, ConfigurationAwareIn
             $attrs['src'] = $node->getUrl();
         }
 
-        $alt = $childRenderer->renderNodes($node->children());
-        $alt = preg_replace('/\<[^>]*alt="([^"]*)"[^>]*\>/', '$1', $alt);
-        $attrs['alt'] = preg_replace('/\<[^>]*\>/', '', $alt ?? '');
-
-        $alt = MarkdownEscaper::linkLabel((string) $attrs['alt']);
+        $alt = MarkdownEscaper::linkLabel($this->renderDescription($node));
         $src = MarkdownEscaper::linkDestination($attrs['src']);
 
         if (($title = $this->getNativeTitle($node)) !== null) {
@@ -65,5 +65,28 @@ final class ImageRenderer implements NodeRendererInterface, ConfigurationAwareIn
     public function setConfiguration(ConfigurationInterface $configuration): void
     {
         $this->config = $configuration;
+    }
+
+    /**
+     * Renders the description of an image as the plain text it is rendered
+     * as in HTML (the alt attribute): its formatting, code span delimiters or
+     * HTML could otherwise be left unbalanced, and pair with what follows.
+     */
+    private function renderDescription(Node $node): string
+    {
+        $description = '';
+
+        foreach ($node->children() as $child) {
+            $description .= match (true) {
+                // its literal is already escaped by the TextFixer
+                $child instanceof Text => $child->getLiteral(),
+                $child instanceof Code => (string) preg_replace('/[!-\/:-@\[-`{-~]/', '\\\\$0', $child->getLiteral()),
+                $child instanceof Newline => ' ',
+                $child instanceof HtmlInline => '',
+                default => $this->renderDescription($child),
+            };
+        }
+
+        return (string) preg_replace('/\R/', ' ', $description);
     }
 }

@@ -1,0 +1,1 @@
+<p><img src="/a.png" alt="a](javascript:alert(1)) [b"></p>

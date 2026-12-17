@@ -223,12 +223,12 @@ final class MarkdownEscaper
      * Without the attributes extension, an attributes list is parsed as
      * regular text, and its values must not be able to create HTML or links
      * there either. As the attributes syntax has no escape sequence, values
-     * containing the characters starting raw HTML, autolinks or links are
-     * rejected.
+     * containing the characters starting raw HTML, autolinks, links or code
+     * spans are rejected.
      */
     private static function isInertText(string $value): bool
     {
-        return 1 !== preg_match('/[<\[\]]/', $value);
+        return 1 !== preg_match('/[<\[\]`]/', $value);
     }
 
     private static function hasBalancedParentheses(string $url): bool

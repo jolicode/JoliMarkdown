@@ -1,0 +1,1 @@
+<p><b_x title="[x](javascript:alert(1))">y</b_x></p>
