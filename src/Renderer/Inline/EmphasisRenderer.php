@@ -40,6 +40,12 @@ final class EmphasisRenderer implements NodeRendererInterface, ConfigurationAwar
         Emphasis::assertInstanceOf($node);
 
         $content = $childRenderer->renderNodes($node->children());
+
+        if ('' === $content) {
+            // its delimiters alone could make a thematic break or a list item
+            return '';
+        }
+
         $delimiter = $this->config->get('joli_markdown/prefer_asterisk_over_underscore') ? '*' : '_';
 
         return $this->addAttributes($node, $delimiter . $content . $delimiter);

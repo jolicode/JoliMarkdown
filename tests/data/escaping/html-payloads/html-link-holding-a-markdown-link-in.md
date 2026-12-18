@@ -1,0 +1,1 @@
+a <a href="http://e.com" title="[x](javascript:alert(1))">[y](http://e.com)</a>

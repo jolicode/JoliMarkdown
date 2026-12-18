@@ -1,0 +1,2 @@
+> \[!DANGER\]
+> Some text.

@@ -1,0 +1,1 @@
+<p><b title="a&#10;&#10;[y](javascript:alert(1))">&lt;t</b></p>

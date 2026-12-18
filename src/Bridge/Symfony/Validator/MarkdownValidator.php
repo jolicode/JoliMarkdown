@@ -32,7 +32,15 @@ class MarkdownValidator extends ConstraintValidator
             throw new UnexpectedTypeException($constraint, Markdown::class);
         }
 
-        $fixedMarkdown = $this->markdownFixer->fix((string) $value);
+        try {
+            $fixedMarkdown = $this->markdownFixer->fix((string) $value);
+        } catch (\Throwable) {
+            // an input that the fixer can not handle is not valid markdown,
+            // and must not lead to a server error
+            $this->context->buildViolation($constraint->invalidMessage)->addViolation();
+
+            return;
+        }
 
         if ($value !== $fixedMarkdown) {
             $this->context->buildViolation($constraint->message)

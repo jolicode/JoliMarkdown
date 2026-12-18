@@ -1,0 +1,1 @@
+<p><a href="javascript:alert(1)">[x](javascript:alert(2))</a></p>

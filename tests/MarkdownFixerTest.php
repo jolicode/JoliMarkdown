@@ -14,7 +14,6 @@ declare(strict_types=1);
 namespace JoliMarkdown\Tests;
 
 use JoliMarkdown\MarkdownFixer;
-use League\CommonMark\CommonMarkConverter;
 use League\CommonMark\Environment\Environment;
 use League\CommonMark\Extension\Attributes\AttributesExtension;
 use League\CommonMark\Extension\CommonMark\CommonMarkCoreExtension;
@@ -101,42 +100,80 @@ final class MarkdownFixerTest extends TestCase
     }
 
     /**
-     * Code contents containing backticks must not close their code block or
-     * code span early, which would turn inert code into live markdown or HTML.
+     * Only URLs whose host is exactly an internal domain are made relative,
+     * and only when the result is a path of the site.
      */
-    #[DataProvider('codeDelimitersProvider')]
-    public function testCodeDelimitersKeepCodeInert(string $inputMarkdown, bool $sameHtml): void
+    #[DataProvider('internalUrlProvider')]
+    public function testInternalDomainsOnlyMakeSitePathsRelative(string $url, string $expectedUrl): void
     {
-        $converter = new CommonMarkConverter();
-        $fixedMarkdown = $this->markdownFixer->fix($inputMarkdown);
+        $markdownFixer = new MarkdownFixer(environment: new Environment([
+            'joli_markdown' => ['internal_domains' => ['example.com']],
+        ]));
 
-        static::assertSame($fixedMarkdown, $this->markdownFixer->fix($fixedMarkdown), 'The fixer must be idempotent');
-
-        $inputHtml = $converter->convert($inputMarkdown)->getContent();
-        $fixedHtml = $converter->convert($fixedMarkdown)->getContent();
-
-        static::assertStringNotContainsString('<img', $inputHtml);
-        static::assertStringNotContainsString('<img', $fixedHtml);
-
-        if ($sameHtml) {
-            static::assertSame($inputHtml, $fixedHtml);
-        }
+        static::assertSame(\sprintf("[a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('[a](%s)', $url)));
+        static::assertSame(\sprintf("![a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('![a](%s)', $url)));
     }
 
-    public static function codeDelimitersProvider(): iterable
+    public static function internalUrlProvider(): iterable
     {
-        yield 'fenced code containing a fence' => ["````\n```\n<img src=x onerror=alert(1)>\n```\n````\n", true];
-        yield 'tilde fenced code containing a fence' => ["~~~\n````\n<img src=x onerror=alert(1)>\n````\n~~~\n", true];
-        yield 'indented code containing a fence' => ["    ```\n    <img src=x onerror=alert(1)>\n    ```\n", true];
-        yield 'fenced code in a blockquote' => ["> ````php\n> ```\n> <img src=x onerror=alert(1)>\n> ```\n> ````\n", true];
-        yield 'code span containing backticks' => ["a `` x` <img src=x onerror=alert(1)> `y `` b\n", true];
-        yield 'code span starting and ending with backticks' => ["a ``` ``<img src=x onerror=alert(1)>`` ``` b\n", true];
-        yield 'code span padded with spaces' => ["a `  <img src=x onerror=alert(1)>  ` b\n", true];
-        // the HTML converted to markdown differs by whitespace only (the line endings of the code)
-        yield 'html code containing backticks' => ["<p><code>x` &lt;img src=x onerror=alert(1)&gt; `y</code></p>\n", false];
-        yield 'html code containing a line ending' => ["<p><code>x\n&lt;div&gt;&lt;img src=x onerror=alert(1)&gt;</code></p>\n", false];
-        yield 'html pre containing a fence' => ["<pre><code>```\n&lt;img src=x onerror=alert(1)&gt;\n```</code></pre>\n", false];
-        yield 'html pre with a backtick in its language' => ["<pre><code class=\"language-a`b\">```\n&lt;img src=x onerror=alert(1)&gt;\n```</code></pre>\n", false];
+        yield 'path' => ['https://example.com/a', '/a'];
+        yield 'http' => ['http://example.com/a', '/a'];
+        yield 'protocol-relative' => ['//example.com/a', '/a'];
+        yield 'uppercase' => ['HTTPS://EXAMPLE.COM/a', '/a'];
+        yield 'domain only' => ['https://example.com', '/'];
+        yield 'domain and query' => ['https://example.com?q', '/?q'];
+        yield 'domain and fragment' => ['https://example.com#f', '/#f'];
+        yield 'javascript in the path' => ['https://example.com/javascript:alert(1)', '/javascript:alert(1)'];
+        yield 'data in the path' => ['https://example.com/data:text/html;base64,PHNjcmlwdD4=', '/data:text/html;base64,PHNjcmlwdD4='];
+        yield 'domain glued to a scheme' => ['https://example.comjavascript:alert(1)', 'https://example.comjavascript:alert(1)'];
+        yield 'subdomain of another host' => ['https://example.com.evil.net/x', 'https://example.com.evil.net/x'];
+        yield 'path starting with slashes' => ['https://example.com///evil.net/x', 'https://example.com///evil.net/x'];
+        yield 'path starting with a backslash, percent-encoded by the parser' => ['https://example.com/\evil.net/x', '/%5Cevil.net/x'];
+        yield 'other domain' => ['https://exampleXcom/a', 'https://exampleXcom/a'];
+    }
+
+    /**
+     * The URL of an HTML link or image is read as browsers do before it is
+     * rewritten: they read a "\" as a "/", and drop the tabs, the newlines
+     * and the spaces around. Percent-encoded, these would make another URL.
+     */
+    #[DataProvider('htmlUrlProvider')]
+    public function testHtmlUrlsAreReadAsBrowsersDo(string $url, string $expectedUrl): void
+    {
+        $markdownFixer = new MarkdownFixer(environment: new Environment([
+            'joli_markdown' => ['internal_domains' => ['example.com']],
+        ]));
+        $attribute = str_replace(["\t", "\n"], ['&#9;', '&#10;'], htmlspecialchars($url));
+
+        static::assertSame(\sprintf("[a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('<a href="%s">a</a>', $attribute)));
+        static::assertSame(\sprintf("![a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('<img src="%s" alt="a">', $attribute)));
+    }
+
+    public static function htmlUrlProvider(): iterable
+    {
+        yield 'backslash before an "@"' => ['https://example.com\@evil.net/', '/@evil.net/'];
+        yield 'backslash before an "@", other domain' => ['https://evil.net\@example.com/', 'https://evil.net/@example.com/'];
+        yield 'backslashes after the scheme' => ['https:\\\\example.com\a\b', '/a/b'];
+        yield 'path starting with backslashes' => ['https://example.com\\\\evil.net/x', 'https://example.com//evil.net/x'];
+        yield 'path starting with a slash and a backslash' => ['https://example.com/\evil.net/x', 'https://example.com//evil.net/x'];
+        yield 'backslashes starting the URL' => ['\\\\evil.net/x', '//evil.net/x'];
+        yield 'backslash in a relative path' => ['a\b', '/a/b'];
+        yield 'backslash in the query and the fragment' => ['https://example.com/a?b\c#d\e', '/a?b%5Cc#d%5Ce'];
+        yield 'tab in the host' => ["https://exam\tple.com/a", '/a'];
+        yield 'newline in the path' => ["https://example.com/a\nb", '/ab'];
+        yield 'spaces around' => [' https://example.com/a ', '/a'];
+        yield 'space in the path' => ['https://example.com/a b', '/a%20b'];
+        yield 'backslash with a scheme that keeps it' => ['mailto:a\b@example.com', 'mailto:a%5Cb@example.com'];
+    }
+
+    /**
+     * The parser only accepts UTF-8: invalid bytes must not make the fixer throw.
+     * Other small inputs that used to throw are in tests/data/escaping/unexpected-inputs.
+     */
+    public function testInvalidUtf8DoesNotThrow(): void
+    {
+        static::assertSame("a? b\n", $this->markdownFixer->fix("a\xFF b"));
+        static::assertSame("a? b\n", $this->markdownFixer->fix("a? b\n"));
     }
 
     public static function dataProvider(): iterable

@@ -48,7 +48,7 @@ class HtmlInlineFixer extends HtmlBlockFixer
 
     protected function createCommentNode(string $text): Node
     {
-        return new HtmlInline('<!--' . $text . '-->');
+        return new HtmlInline('<!--' . $this->inertCommentData($text) . '-->');
     }
 
     /**
@@ -56,8 +56,8 @@ class HtmlInlineFixer extends HtmlBlockFixer
      */
     private function fixHtmlInline(HtmlInline $node): ?iterable
     {
-        if (null === $node->parent()) {
-            // the node has been removed
+        if (null === $node->parent() || $this->isKeptAsIs($node)) {
+            // the node has been removed, or belongs to HTML kept as is
             return null;
         }
 
@@ -95,10 +95,11 @@ class HtmlInlineFixer extends HtmlBlockFixer
                         $isClosed = true;
                     }
                 } elseif ($currentNode instanceof Text) {
-                    $this->appendToLiteral($literal, htmlspecialchars($currentNode->getLiteral(), \ENT_NOQUOTES), $tracker);
+                    // the literal may be kept as is (see fixAndReplace())
+                    $this->appendToLiteral($literal, $this->encodeInertText($currentNode->getLiteral()), $tracker);
                     $closingNodes[] = $currentNode;
                 } else {
-                    $key = uniqid();
+                    $key = $this->newPlaceholderKey();
                     $nodesReplacements[$key] = $currentNode;
                     $this->appendToLiteral($literal, $key, $tracker);
                 }
@@ -109,14 +110,21 @@ class HtmlInlineFixer extends HtmlBlockFixer
             $this->logger->info(\sprintf('<%s> tag is NOT closed', $matches[1]));
         }
 
-        $fixedNodes = $this->fixAndReplace(
-            $literal,
-            nodes: $closingNodes,
-            separator: ''
-        );
+        $this->nodesReplacements = $nodesReplacements;
+
+        try {
+            $fixedNodes = $this->fixAndReplace(
+                $literal,
+                nodes: $closingNodes,
+                separator: ''
+            );
+        } finally {
+            $this->nodesReplacements = [];
+        }
 
         if (null !== $fixedNodes) {
-            $this->applyReplacementNodes($fixedNodes, $nodesReplacements);
+            // the parts of the split nodes go through the fixers that follow
+            $fixedNodes = $this->applyReplacementNodes($fixedNodes, $nodesReplacements);
         }
 
         return $fixedNodes;

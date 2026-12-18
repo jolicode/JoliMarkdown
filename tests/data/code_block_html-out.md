@@ -1,8 +1,8 @@
 <pre><code class="language-javascript">{
   "example": "example",
-  "authors": [
+  "authors": &#91;
     "John Appleseed <john at="" example.com="">"
-  ]
+  &#93;
 }</john></code></pre>
 
 ```javascript

@@ -1,0 +1,1 @@
+<a href="/x">^[<img src=x onerror=alert(1)>]</a>

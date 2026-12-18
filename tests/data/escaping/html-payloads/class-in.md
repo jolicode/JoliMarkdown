@@ -1,0 +1,1 @@
+<p><strong class='a"} &lt;img src=x onerror=alert(1)&gt; {b'>t</strong></p>

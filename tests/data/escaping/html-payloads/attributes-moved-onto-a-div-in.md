@@ -1,0 +1,1 @@
+a <i>{href="javascript:alert(1)"}</i>

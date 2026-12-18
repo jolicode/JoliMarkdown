@@ -26,7 +26,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Values written in a Markdown context (link titles and destinations,
- * attributes...) must not be able to break out of it.
+ * attributes...) must not be able to break out of it. Most cases are
+ * fixtures in tests/data/escaping, checked by EscapingFixturesTest.
  *
  * @internal
  */
@@ -41,38 +42,24 @@ final class EscapingTest extends TestCase
     }
 
     /**
-     * HTML inputs whose attributes or text contain a payload that a browser
-     * never interprets. The fixed Markdown must not turn it into HTML or into
-     * a javascript: link.
-     *
-     * @return iterable<string, array{string}>
+     * An entity encoded twice must not lose a level at each fix.
      */
-    public static function provideHtmlPayloads(): iterable
-    {
-        yield 'link title' => ['<p><a href="/x" title=\'a") &lt;img src=x onerror=alert(1)&gt; ("\'>t</a></p>'];
-        yield 'image title' => ['<p><img src="/i.png" alt="alt" title=\'a") &lt;img src=x onerror=alert(1)&gt; ("\'></p>'];
-        yield 'link title with a blank line' => ['<p><a href="/x" title="a&#10;&#10;&lt;img src=x onerror=alert(1)&gt;">t</a></p>'];
-        yield 'attribute value' => ['<p><strong data-x=\'"} &lt;img src=x onerror=alert(1)&gt; {x="\'>t</strong></p>'];
-        yield 'attribute value with both quote types' => ['<p><strong data-x=\'"} &#39;} &lt;img src=x onerror=alert(1)&gt; {x="\'>t</strong></p>'];
-        yield 'attribute value with a blank line' => ['<p><strong data-x="a&#10;&#10;&lt;img src=x onerror=alert(1)&gt;">t</strong></p>'];
-        yield 'id' => ['<p><strong id="a} &lt;img src=x onerror=alert(1)&gt; {b">t</strong></p>'];
-        yield 'class' => ['<p><strong class=\'a"} &lt;img src=x onerror=alert(1)&gt; {b\'>t</strong></p>'];
-        yield 'link destination' => ['<p><a href="/a) &lt;img src=x onerror=alert(1)&gt; (">t</a></p>'];
-        yield 'image alt' => ['<p><img src="/a.png" alt="a](javascript:alert(1)) [b"></p>'];
-        yield 'link text' => ['<p><a href="/x">a](javascript:alert(1)) [b</a></p>'];
-        yield 'paragraph text' => ['<p>[x](javascript:alert(1))</p>'];
-    }
-
-    #[DataProvider('provideHtmlPayloads')]
-    public function testHtmlPayloadDoesNotBreakOut(string $input): void
+    #[DataProvider('provideDoublyEncodedEntities')]
+    public function testDoublyEncodedEntitiesAreKept(string $input): void
     {
         $fixedMarkdown = $this->markdownFixer->fix($input);
 
-        foreach ($this->getConverters() as $name => $converter) {
-            $this->assertNoActiveContent($converter->convert($fixedMarkdown)->getContent(), $name, $fixedMarkdown);
-        }
+        static::assertStringContainsString('&amp;lt;', $fixedMarkdown);
+        static::assertSame($fixedMarkdown, $this->markdownFixer->fix($fixedMarkdown), 'The fixer is not idempotent');
+    }
 
-        $this->assertStable($fixedMarkdown);
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function provideDoublyEncodedEntities(): iterable
+    {
+        yield 'inline tag' => ['<b>&amp;lt;img src=x&amp;gt;</b>'];
+        yield 'table cell' => ['<table><tr><td>&amp;lt;img src=x&amp;gt;</td></tr></table>'];
     }
 
     /**
@@ -91,6 +78,36 @@ final class EscapingTest extends TestCase
         yield 'destination with a space' => ['[t](</a b>)'];
         yield 'attribute with a closing brace' => ['**t**{data-x=\'"} x\'}'];
         yield 'id with a quote' => ['**t**{#a"b}'];
+        yield 'escaped link' => ['\[x\](/y)'];
+        yield 'escaped image' => ['!\[x\](/y.png)'];
+        yield 'escaped reference definition' => ["\\[x\\]: /y\n\n[x]"];
+        yield 'escaped full reference' => ["\\[x\\]\\[y\\]\n\n[y]: /z"];
+        yield 'escaped task list marker' => ['- \[ ] todo'];
+        yield 'brackets in text' => ['a [b] c'];
+        yield 'escaped link around emphasis' => ['\\[*a*\\](b)'];
+        yield 'github alert' => ["> [!NOTE]\n> text"];
+        yield 'escaped bracket after a caret' => ['^\\[x]'];
+        yield 'escaped inline footnote' => ['^\\[javascript:alert(1)]'];
+        yield 'escaped bang before a link' => ['\\![b](https://evil.example/pixel.png)'];
+        yield 'escaped caret before a link' => ['\\^[b](https://example.com)'];
+        yield 'backslash before an image' => ['a\\\\![b](/pixel.png)'];
+        yield 'inline footnote' => ['see ^[javascript:alert(1)] here'];
+    }
+
+    /**
+     * With "allow_unsafe_links: false", an unsafe URL is dropped whatever the
+     * source of the link, Markdown or HTML.
+     */
+    public function testUnsafeLinksAreDroppedWhenForbidden(): void
+    {
+        $fixer = new MarkdownFixer(new Environment([
+            'allow_unsafe_links' => false,
+            'max_nesting_level' => MarkdownFixer::DEFAULT_MAX_NESTING_LEVEL,
+        ]));
+
+        static::assertSame("[x]()\n", $fixer->fix('[x](javascript:alert(1))'));
+        static::assertSame("[x]()\n", $fixer->fix('[x](javascript:alert(1)){href="javascript:alert(2)"}'));
+        static::assertStringNotContainsString('[x](javascript:', $fixer->fix('<p><a href="javascript:alert(1)">x</a></p>'));
     }
 
     #[DataProvider('provideMarkdown')]
@@ -120,30 +137,9 @@ final class EscapingTest extends TestCase
 
         return [
             'default' => new CommonMarkConverter(),
+            'escaped html' => new CommonMarkConverter(['html_input' => 'escape']),
             'attributes' => new MarkdownConverter($environment),
         ];
-    }
-
-    private function assertNoActiveContent(string $html, string $converterName, string $markdown): void
-    {
-        $message = \sprintf("Active content rendered by the %s converter for:\n%s\n=== html ===\n%s", $converterName, $markdown, $html);
-
-        $dom = new \DOMDocument();
-        libxml_use_internal_errors(true);
-        $dom->loadHTML('<?xml encoding="UTF-8"><body>' . $html . '</body>');
-        libxml_clear_errors();
-
-        foreach ($dom->getElementsByTagName('*') as $element) {
-            foreach ($element->attributes ?? [] as $attribute) {
-                static::assertStringStartsNotWith('on', strtolower($attribute->name), $message);
-                static::assertStringStartsNotWith('javascript:', strtolower(trim($attribute->value)), $message);
-            }
-        }
-
-        foreach ($dom->getElementsByTagName('img') as $image) {
-            // the only images of the inputs have an absolute path
-            static::assertStringStartsWith('/', $image->getAttribute('src'), $message);
-        }
     }
 
     /**

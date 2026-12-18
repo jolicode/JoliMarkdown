@@ -1,0 +1,1 @@
+<p><b>&lt;*x*{href="javascript:alert(1)"}</b></p>

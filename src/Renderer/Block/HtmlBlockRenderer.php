@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace JoliMarkdown\Renderer\Block;
 
+use JoliMarkdown\Fixer\HtmlBlockFixer;
 use League\CommonMark\Extension\CommonMark\Node\Block\HtmlBlock;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
@@ -33,7 +34,7 @@ final class HtmlBlockRenderer implements NodeRendererInterface, ConfigurationAwa
         HtmlBlock::assertInstanceOf($node);
         $html = $node->getLiteral();
 
-        if (HtmlBlock::TYPE_2_COMMENT === $node->getType()) {
+        if (HtmlBlock::TYPE_2_COMMENT === $node->getType() && true === $node->data->get(HtmlBlockFixer::COMMENT_DATA, false)) {
             return "<!--{$html}-->\n";
         }
 
