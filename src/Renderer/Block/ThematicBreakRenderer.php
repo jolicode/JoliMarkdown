@@ -30,6 +30,7 @@ final class ThematicBreakRenderer implements NodeRendererInterface
     {
         ThematicBreak::assertInstanceOf($node);
 
-        return $this->addAttributes($node, "\n---\n");
+        // a blank line between the attributes and the break would detach them
+        return "\n" . $this->addAttributes($node, "---\n");
     }
 }

@@ -57,21 +57,6 @@ use League\CommonMark\Extension\CommonMark\Node\Inline\HtmlInline;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Image;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Link;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Strong;
-use League\CommonMark\Extension\CommonMark\Parser\Block\BlockQuoteStartParser;
-use League\CommonMark\Extension\CommonMark\Parser\Block\FencedCodeStartParser;
-use League\CommonMark\Extension\CommonMark\Parser\Block\HeadingStartParser;
-use League\CommonMark\Extension\CommonMark\Parser\Block\HtmlBlockStartParser;
-use League\CommonMark\Extension\CommonMark\Parser\Block\IndentedCodeStartParser;
-use League\CommonMark\Extension\CommonMark\Parser\Block\ListBlockStartParser;
-use League\CommonMark\Extension\CommonMark\Parser\Block\ThematicBreakStartParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\AutolinkParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\BacktickParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\BangParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\CloseBracketParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\EntityParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\EscapableParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\HtmlInlineParser;
-use League\CommonMark\Extension\CommonMark\Parser\Inline\OpenBracketParser;
 use League\CommonMark\Extension\ConfigurableExtensionInterface;
 use League\CommonMark\Extension\ExtensionInterface;
 use League\CommonMark\Extension\Footnote\FootnoteExtension;
@@ -87,7 +72,6 @@ use League\CommonMark\Node\Block\Document;
 use League\CommonMark\Node\Block\Paragraph;
 use League\CommonMark\Node\Inline\Newline;
 use League\CommonMark\Node\Inline\Text;
-use League\CommonMark\Parser\Inline\NewlineParser;
 use League\Config\ConfigurationBuilderInterface;
 use Nette\Schema\Expect;
 
@@ -120,25 +104,15 @@ final class MarkdownRendererExtension implements ExtensionInterface, Configurabl
         $environment->addExtension(new FootnoteExtension());
         $environment->addExtension(new StrikethroughExtension());
 
-        $environment->addBlockStartParser(new BlockQuoteStartParser(), 70);
-        $environment->addBlockStartParser(new HeadingStartParser(), 60);
-        $environment->addBlockStartParser(new FencedCodeStartParser(), 50);
-        $environment->addBlockStartParser(new HtmlBlockStartParser(), 40);
-        $environment->addBlockStartParser(new ThematicBreakStartParser(), 20);
-        $environment->addBlockStartParser(new ListBlockStartParser(), 10);
-        $environment->addBlockStartParser(new IndentedCodeStartParser(), -100);
+        // The core extension already registers the block and inline parsers of
+        // commonmark: registering one of them again would run it twice. A
+        // second closing bracket parser, for instance, drops two opening
+        // brackets for each "]" that closes no link, and links whose text
+        // holds brackets are then no longer parsed as links.
 
-        $environment->addInlineParser(new NewlineParser(), 200);
-        $environment->addInlineParser(new BacktickParser(), 150);
-        $environment->addInlineParser(new EscapableParser(), 80);
-        $environment->addInlineParser(new EntityParser(), 70);
-        $environment->addInlineParser(new AutolinkParser(), 50);
-        $environment->addInlineParser(new HtmlInlineParser(), 40);
-        $environment->addInlineParser(new CloseBracketParser(), 30);
-        // before the opening bracket parser
+        // before the opening bracket parser of the core extension
         $environment->addInlineParser(new GithubAlertMarkerParser(), 25);
-        $environment->addInlineParser(new OpenBracketParser(), 20);
-        $environment->addInlineParser(new BangParser(), 10);
+        // before the closing bracket parser of the core extension
         $environment->addInlineParser(new TaskListItemMarkerParser(), 35);
 
         $environment->addRenderer(BlockQuote::class, new BlockQuoteRenderer());

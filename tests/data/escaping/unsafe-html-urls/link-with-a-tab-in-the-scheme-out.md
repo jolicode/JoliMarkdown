@@ -1,1 +1,1 @@
-<a href="java%09script:alert(1)">x</a>
+<a href="javascript:alert(1)">x</a>

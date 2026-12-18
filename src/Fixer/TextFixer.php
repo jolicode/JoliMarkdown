@@ -37,22 +37,7 @@ class TextFixer extends AbstractFixer implements FixerInterface
                 return new \ArrayObject([$htmlNode]);
             }
 
-            $literal = preg_replace([
-                '/&/u',
-                "/\u{a0}/u",
-                '/</u',
-                '/>/u',
-                '/\\\\/',
-                // a code span, or attributes (with the attributes extension)
-                '/([`{])/',
-            ], [
-                '&amp;',
-                '&nbsp;',
-                '&lt;',
-                '&gt;',
-                '\\\\\\\\',
-                '\\\\$1',
-            ], $node->getLiteral());
+            $literal = $this->escapeText($node->getLiteral());
 
             if (null !== $literal) {
                 $literal = $this->escapeBrackets($node, $literal);
@@ -66,6 +51,31 @@ class TextFixer extends AbstractFixer implements FixerInterface
         }
 
         return null;
+    }
+
+    /**
+     * Escapes what would be read as an entity, an HTML tag, a backslash
+     * escape, a code span or attributes: the literal of a text node is decoded
+     * text.
+     */
+    private function escapeText(string $literal): ?string
+    {
+        return preg_replace([
+            '/&/u',
+            "/\u{a0}/u",
+            '/</u',
+            '/>/u',
+            '/\\\\/',
+            // a code span, or attributes (with the attributes extension)
+            '/([`{])/',
+        ], [
+            '&amp;',
+            '&nbsp;',
+            '&lt;',
+            '&gt;',
+            '\\\\\\\\',
+            '\\\\$1',
+        ], $literal);
     }
 
     /**
@@ -90,15 +100,27 @@ class TextFixer extends AbstractFixer implements FixerInterface
         return (string) preg_replace('/([\[\]])/', '\\\\$1', $literal);
     }
 
+    /**
+     * Repairs an "abbr" opening tag that the parser read as text, because the
+     * quotes of its title are missing or unbalanced. Only the tag becomes
+     * HTML: its title and what follows it were text, and are written as text.
+     */
     private function fixBrokenAbbr(Text $node): ?HtmlInline
     {
-        $literal = preg_replace('/^<abbr\s+title=["”]?([^>"”]+)["”]?>(.*)$/u', '<abbr title="$1">$2</abbr>', $node->getLiteral(), -1, $count);
-
-        if (null !== $literal && $count > 0 && ($nextNode = $node->next()) && $nextNode instanceof HtmlInline) {
+        if (
+            1 === preg_match('/^<abbr\s+title=["”]?([^>"”]+)["”]?>(.*)$/u', $node->getLiteral(), $matches)
+            && null !== ($content = $this->escapeText($matches[2]))
+            && ($nextNode = $node->next())
+            && $nextNode instanceof HtmlInline
+        ) {
             $nextNodeLiteral = trim($nextNode->getLiteral());
 
             if (str_starts_with($nextNodeLiteral, '</abbr>')) {
-                $htmlNode = new HtmlInline($literal);
+                $htmlNode = new HtmlInline(\sprintf(
+                    '<abbr title="%s">%s</abbr>',
+                    str_replace(['&', '<'], ['&amp;', '&lt;'], $matches[1]),
+                    (string) preg_replace('/([\[\]])/', '\\\\$1', $content),
+                ));
                 $node->replaceWith($htmlNode);
 
                 if ('</abbr>' === $nextNodeLiteral) {

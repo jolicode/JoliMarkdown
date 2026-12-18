@@ -43,14 +43,20 @@ final class MarkdownEscaper
     /**
      * Escapes the title of a link or an image, to be written between double
      * quotes: `[text](url "title")`.
+     *
+     * A renderer may not read the link or the image as such (a link in its
+     * text, an autolink that ends in it...): its title is then text, where
+     * no HTML tag, link, image or code span must come out of it.
      */
     public static function linkTitle(string $title): string
     {
         // a blank line ends a title, and a line break would break the
         // enclosing block (table cell, heading...)
         $title = (string) preg_replace('/\R/u', ' ', $title);
+        $title = self::escapeEntities((string) preg_replace('/(["\\\\\[\]`])/', '\\\\$1', $title));
 
-        return self::escapeEntities((string) preg_replace('/(["\\\\])/', '\\\\$1', $title));
+        // a backslash would not escape them in an HTML block
+        return str_replace(['<', '>'], ['&lt;', '&gt;'], $title);
     }
 
     /**

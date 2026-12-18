@@ -46,6 +46,9 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
      * literal holds only the data of the comment.
      */
     public const COMMENT_DATA = 'joli_markdown_comment_data';
+
+    private const TABLE_PARTS = ['caption', 'col', 'colgroup', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr'];
+
     private const BLOCK_TAGS = ['blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'ol', 'p', 'pre', 'ul'];
 
     /**
@@ -267,6 +270,12 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                         $node = new Paragraph();
                         $node->data['attributes'] = $attributes;
                         $this->appendChildElementsAsChildNodes($element, $node, $canConvertStyledDiv && 0 === \count($attributes));
+
+                        if (\count($attributes) > 0 && self::isBlank($node)) {
+                            // attributes alone would apply to the next block, or be
+                            // dropped by the next fix: the element is kept as HTML
+                            $node = null;
+                        }
                     }
                 }
             } elseif ('blockquote' === $element->tagName) {
@@ -365,14 +374,23 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                 // is neutralized by renderers configured with "html_input: escape"
                 $html = $this->saveInertHtml($element);
                 $node = false !== $html ? new InlineCommonmarkContainer($html) : null;
-            } elseif ('a' === $element->tagName) {
-                if (!isset($attributes['href'])) {
-                    $this->logger->notice('Link without href attribute');
-                    $href = '';
-                } else {
-                    $href = $attributes['href'] ? UrlEncoder::unescapeAndEncode($attributes['href']) : '';
+            } elseif ('a' === $element->tagName && !isset($attributes['href'])) {
+                // an anchor ("<a id="top"></a>") is not a link: written as one,
+                // it would point to the site root, and unlink a link it is in
+                $this->logger->notice('Link without href attribute kept as HTML');
+
+                foreach (iterator_to_array($element->attributes) as $attribute) {
+                    if (0 === stripos($attribute->nodeName, 'on')) {
+                        // libxml < 2.14 reads attributes in what browsers read as the value
+                        // of another one: like the attributes of a link, no event handler
+                        $element->removeAttribute($attribute->nodeName);
+                    }
                 }
 
+                $html = $this->saveInertHtml($element);
+                $node = false !== $html ? new InlineCommonmarkContainer($html) : null;
+            } elseif ('a' === $element->tagName) {
+                $href = $attributes['href'] ? UrlEncoder::unescapeAndEncode($attributes['href']) : '';
                 $node = new Link($href, null, $attributes['title'] ?? '');
                 $node->data['attributes'] = $attributes;
                 $node = $this->appendChildElementsAsChildNodes($element, $node, false);
@@ -408,7 +426,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 
             if (null === $node && null !== $element->ownerDocument) {
                 $elementXml = $element->ownerDocument->saveXML($element);
-                $elementHtml = $element->ownerDocument->saveHTML($element);
+                $elementHtml = self::saveHtmlWithEndTags($element);
                 // what is written back as HTML: its text may land in an inline context
                 $inertXml = $this->saveInertHtml($element, true);
                 $inertHtml = $this->saveInertHtml($element);
@@ -425,7 +443,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                     $converted = match (true) {
                         $hasCode => $inertXml,
                         // With libxml >= 2.14, html-to-markdown leaves its wrapper around what goes in <head> (thephpleague/html-to-markdown#263)
-                        \in_array($element->tagName, ['base', 'link', 'meta', 'script', 'style', 'title'], true) => $inertHtml,
+                        \in_array($element->tagName, ['base', 'link', 'meta', 'noframes', 'script', 'style', 'title'], true) => $inertHtml,
                         // html-to-markdown decodes the entities of the text it keeps as HTML, and leaves
                         // the text of table cells unescaped: "&lt;img&gt;" or "[a](javascript:...)" would become live
                         $this->hasTextUnsafeToConvert($element) => $inertHtml,
@@ -436,7 +454,14 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                         $this->hasUnsafeUrl($element) => $inertHtml,
                         // a markdown block found between the tags can not go in an inline node
                         $this->containsBlockReplacement($element) => $inertHtml,
-                        default => $this->htmlConverter->convert($elementHtml),
+                        // html-to-markdown writes a cell without a table as text after a
+                        // pipe: the next fix would read its content as markdown blocks
+                        $this->holdsStrayTablePart($element) => $inertHtml,
+                        // html-to-markdown keeps as HTML, in the row of a markdown table, the
+                        // lists, quotes or headings of a cell: the next fix would write them
+                        // as markdown blocks, which split the table
+                        $this->holdsBlockInTableCell($element) => $inertHtml,
+                        default => self::withoutVoidEndTags($this->htmlConverter->convert($elementHtml)),
                     };
 
                     // search for the tag name
@@ -458,17 +483,6 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
                     }
                 } else {
                     $converted = $elementXml;
-                }
-
-                if (
-                    false !== $converted
-                    && 0 === $element->childNodes->length
-                    && !\in_array($element->tagName, self::VOID_ELEMENTS, true)
-                    && 1 === preg_match(\sprintf('/^<%s(?:\s[^>]*)?>$/', preg_quote($element->tagName, '/')), $converted)
-                ) {
-                    // libxml < 2.14 leaves out the end tag of an empty element whose end
-                    // tag is optional, like a li: written open, it would be closed again
-                    $converted .= '</' . $element->tagName . '>';
                 }
 
                 if (false !== $converted) {
@@ -508,7 +522,13 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             $value = (string) $node->nodeValue;
 
             if ($node instanceof \DOMAttr) {
-                $newValue = (string) preg_replace_callback('/[\n\r`{\[\]]/', $encode, $value);
+                // libxml < 2.14 percent-encodes the name of an anchor it writes as
+                // HTML ("déploiement"), which no fragment would match: hidden too
+                $newValue = (string) preg_replace_callback(
+                    'name' === $node->name && 'a' === $node->ownerElement?->tagName ? '/[^A-Za-z0-9_.\-]/' : '/[\n\r`{\[\]]/',
+                    $encode,
+                    $value,
+                );
             } elseif ($node instanceof \DOMComment) {
                 $newValue = $this->inertCommentData($value);
             } elseif (
@@ -533,7 +553,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             }
         }
 
-        $html = $asXml ? self::saveXmlWithEndTags($element) : $document->saveHTML($element);
+        $html = $asXml ? self::saveXmlWithEndTags($element) : self::saveHtmlWithEndTags($element);
 
         // the DOM is left as it was found
         foreach ($changed as [$node, $value]) {
@@ -544,15 +564,16 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             return $html;
         }
 
-        return strtr($html, [
-            $marker . '10z' => '&#10;',
-            $marker . '13z' => '&#13;',
-            $marker . '91z' => '&#91;',
-            $marker . '93z' => '&#93;',
-            $marker . '96z' => '&#96;',
-            $marker . '92z' => '&#92;',
-            $marker . '123z' => '&#123;',
-        ]);
+        return (string) preg_replace_callback(
+            '/' . $marker . '(\d+)z/',
+            static fn (array $matches): string => match (true) {
+                \in_array((int) $matches[1], [10, 13, 91, 92, 93, 96, 123], true) => '&#' . $matches[1] . ';',
+                \in_array((int) $matches[1], [34, 38, 60, 62], true) => htmlspecialchars(\chr((int) $matches[1])),
+                // a byte of the name of an anchor
+                default => \chr((int) $matches[1]),
+            },
+            $html,
+        );
     }
 
     /**
@@ -671,6 +692,56 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
+     * Rewrites the URLs of the DOM as browsers read them. libxml < 2.14
+     * percent-encodes the "\", the tabs and the spaces of the "href", "src"
+     * and "action" attributes it writes back, and so does commonmark with the
+     * destination of a link: "https://a.example\@b.example", which browsers
+     * load from a.example, would become "https://a.example%5C@b.example",
+     * which they load from b.example.
+     */
+    protected static function normalizeUrls(\DOMElement $root): void
+    {
+        $xpath = new \DOMXPath($root->ownerDocument ?? throw new \LogicException('The element has no document.'));
+
+        foreach (iterator_to_array($xpath->query('.//@href | .//@src | .//@action', $root) ?: []) as $attribute) {
+            if (!$attribute instanceof \DOMAttr || null === $attribute->ownerElement) {
+                continue;
+            }
+
+            $url = self::normalizeUrl($attribute->value);
+
+            if ($url !== $attribute->value) {
+                $attribute->ownerElement->setAttribute($attribute->name, $url);
+            }
+        }
+    }
+
+    /**
+     * The URL as browsers read it: they drop the spaces and the control
+     * characters around it, and its tabs and newlines. In the URLs they
+     * resolve with "http:", "https:" or another special scheme, relative
+     * URLs included, they also read a "\" as a "/", up to the query or the
+     * fragment.
+     */
+    protected static function normalizeUrl(string $url): string
+    {
+        if (1 !== preg_match('/[\\\\\t\n\r]|^[\x00-\x20]|[\x00-\x20]$/', $url)) {
+            return $url;
+        }
+
+        $url = str_replace(["\t", "\n", "\r"], '', trim($url, "\x00..\x20"));
+
+        if (1 === preg_match('#^(?!(?:https?|ftp|wss?|file):)[a-z][a-z0-9+.\-]*:#i', $url)) {
+            // "mailto:", "data:", "javascript:"...
+            return $url;
+        }
+
+        $pathEnd = strcspn($url, '?#');
+
+        return strtr(substr($url, 0, $pathEnd), '\\', '/') . substr($url, $pathEnd);
+    }
+
+    /**
      * Replaces the processing instructions with the comments that browsers
      * and libxml >= 2.14 read: libxml < 2.14 adds a "?" to their end each
      * time it writes them back.
@@ -703,6 +774,64 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         }
 
         return false;
+    }
+
+    /**
+     * Whether the element is a part of a table (a row, a cell...) outside a
+     * table, or holds one: libxml < 2.14 keeps these, where HTML5 drops their
+     * tags.
+     */
+    protected function holdsStrayTablePart(\DOMElement $element): bool
+    {
+        if (\in_array($element->tagName, self::TABLE_PARTS, true)) {
+            return true;
+        }
+
+        if ('table' === $element->tagName) {
+            return false;
+        }
+
+        $parts = implode(' or ', array_map(static fn (string $name): string => \sprintf('self::%s', $name), self::TABLE_PARTS));
+        $xpath = new \DOMXPath($element->ownerDocument ?? new \DOMDocument());
+
+        return (bool) $xpath->evaluate(\sprintf('count(.//*[(%s) and not(ancestor::table)]) > 0', $parts), $element);
+    }
+
+    /**
+     * Whether a cell of a table of the element holds an element that is
+     * converted to a markdown block.
+     */
+    protected function holdsBlockInTableCell(\DOMElement $element): bool
+    {
+        if ('table' !== $element->tagName && 0 === $element->getElementsByTagName('table')->length) {
+            return false;
+        }
+
+        $blocks = implode(' or ', array_map(
+            static fn (string $name): string => \sprintf('self::%s', $name),
+            array_diff(self::BLOCK_TAGS, ['p']),
+        ));
+        $xpath = new \DOMXPath($element->ownerDocument ?? new \DOMDocument());
+
+        return (bool) $xpath->evaluate(\sprintf('count(.//*[self::td or self::th]//*[%s]) > 0', $blocks), $element);
+    }
+
+    /**
+     * Writes as self-closed the void elements that html-to-markdown keeps as
+     * HTML with an end tag ("<br></br>"): browsers read "</br>" as a second
+     * line break, and the next fix would drop these end tags.
+     */
+    protected static function withoutVoidEndTags(string $markdown): string
+    {
+        if (!str_contains($markdown, '></')) {
+            return $markdown;
+        }
+
+        return (string) preg_replace(
+            \sprintf('/<(%s)((?:\s+[^\s"=<>\/]+="[^"<]*")*)><\/\1>/', implode('|', self::VOID_ELEMENTS)),
+            '<$1$2/>',
+            $markdown,
+        );
     }
 
     /**
@@ -809,10 +938,16 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             );
 
             foreach (\is_array($childNode) ? $childNode : [$childNode] as $node) {
-                if (null !== $node) {
+                // a list without items is not written
+                if (null !== $node && !($node instanceof ListBlock && !$node->hasChildren())) {
                     $childNodes[] = $node;
                 }
             }
+        }
+
+        if ([] === $childNodes) {
+            // tags around nothing would be read as an empty div, by the next fix
+            return [$this->buildCommonMarkContainer(\sprintf('<div%s></div>', $this->outputAttributes($attributes)))];
         }
 
         $nodes = [new HtmlWrapperTag(\sprintf('<div%s>', $this->outputAttributes($attributes)))];
@@ -836,6 +971,27 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         $nodes[] = new HtmlWrapperTag('</div>');
 
         return $nodes;
+    }
+
+    /**
+     * Whether the node holds nothing that is written: no child, or only
+     * spaces, empty emphasis and empty code spans.
+     */
+    protected static function isBlank(Node $node): bool
+    {
+        foreach ($node->children() as $child) {
+            $isBlank = match (true) {
+                $child instanceof Text, $child instanceof Code => '' === trim($child->getLiteral()),
+                $child instanceof Emphasis, $child instanceof Strong => self::isBlank($child),
+                default => false,
+            };
+
+            if (!$isBlank) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     protected function appendChildElementsAsChildNodes(\DOMNode $element, Node $node, bool $canConvertStyledDiv = true): ?Node
@@ -959,12 +1115,25 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 
         $originalLiteral = $literal;
 
-        // try to fix broken abbr tags
-        $literal = preg_replace('/<abbr\s+title=["”]?([^>"”]+)["”]?>/u', '<abbr title="$1">', $literal);
-
         if (!\is_array($nodes)) {
             $nodes = [$nodes];
         }
+
+        if (RawTextElementScanner::leavesOpen($literal)) {
+            // browsers read what follows "<script/>", "<textarea/>" or an
+            // unclosed "<title>" as its text, where libxml closes the element:
+            // written back from the DOM, this text would become markup
+            $this->logger->info('HTML with a self-closed or unclosed raw text element kept as is');
+
+            foreach ($nodes as $node) {
+                $this->keptAsIs[$node] = true;
+            }
+
+            return null;
+        }
+
+        // try to fix broken abbr tags
+        $literal = preg_replace('/<abbr\s+title=["”]?([^>"”]+)["”]?>/u', '<abbr title="$1">', $literal);
 
         if ((is_countable($nodes[0]->data->get('attributes')) ? \count($nodes[0]->data->get('attributes')) : 0) > 0) {
             // the HTMLBlock has atrributes, encapsulate it in a div
@@ -1010,6 +1179,7 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 
         self::dropInvalidNames($documentElement);
         self::replaceProcessingInstructions($documentElement);
+        self::normalizeUrls($documentElement);
 
         $fixedNodes = $this->buildNodeFromDomElement(
             element: $documentElement,
@@ -1021,11 +1191,22 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         }
 
         if (null !== $fixedNodes && $nodes[0]->parent() instanceof AbstractInline) {
+            $isInLink = self::isInLink($nodes[0]);
+
             foreach ($fixedNodes as $fixedNode) {
                 if ($fixedNode instanceof AbstractBlock) {
                     // a block ("*<h1>*") can not be inserted in an inline
                     // parent: the HTML is kept as is
                     $this->logger->info('HTML that would become a block in an inline node kept as is');
+                    $fixedNodes = [new InlineCommonmarkContainer($originalLiteral)];
+
+                    break;
+                }
+
+                if ($isInLink && self::holdsLink($fixedNode)) {
+                    // a link can not hold a link ("[a <a href="/b">c</a>](/d)"):
+                    // commonmark would read the outer one, and its title, as text
+                    $this->logger->info('HTML link in a markdown link kept as is');
                     $fixedNodes = [new InlineCommonmarkContainer($originalLiteral)];
 
                     break;
@@ -1048,6 +1229,34 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
         $this->removeNodes($nodes);
 
         return $fixedNodes;
+    }
+
+    /**
+     * Whether the node is in the text of a markdown link.
+     */
+    protected static function isInLink(Node $node): bool
+    {
+        while (null !== $node = $node->parent()) {
+            if ($node instanceof Link) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the node is a markdown link, or holds one.
+     */
+    protected static function holdsLink(Node $node): bool
+    {
+        foreach ($node->iterator() as $descendant) {
+            if ($descendant instanceof Link) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1171,6 +1380,9 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
     }
 
     /**
+     * Whether the literal closes the html it opens: what follows it is not
+     * part of this html.
+     *
      * @param string[] $literal
      */
     protected function closes(array $literal): bool
@@ -1179,20 +1391,42 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
 
         $literalString = implode('', $literal);
 
+        // a comment after the literal tells where libxml reads what follows it
+        $endKey = $this->newPlaceholderKey();
         $dom = new \DOMDocument();
         libxml_use_internal_errors(true);
-        $dom->loadHTML('<?xml encoding="UTF-8"><div>' . $literalString . '</div>', \LIBXML_HTML_NOIMPLIED | \LIBXML_HTML_NODEFDTD | \LIBXML_SCHEMA_CREATE);
+        $dom->loadHTML('<?xml encoding="UTF-8"><div>' . $literalString . '<!--' . $endKey . '--></div>', \LIBXML_HTML_NOIMPLIED | \LIBXML_HTML_NODEFDTD | \LIBXML_SCHEMA_CREATE);
         $documentElement = $dom->documentElement;
+        $end = $documentElement?->lastChild;
 
-        if (null === $documentElement) {
+        if (null === $documentElement || !$end instanceof \DOMComment || $end->data !== $endKey || null !== $documentElement->nextSibling) {
+            // the literal ends in an element left open, an attribute, a comment
+            // or a raw text element
             return false;
         }
 
-        return
-            null !== $documentElement->ownerDocument && (
-                $documentElement->ownerDocument->saveXML($documentElement) === '<div>' . $literalString . '</div>'
-                || $documentElement->ownerDocument->saveHTML($documentElement) === '<div>' . $literalString . '</div>'
-            );
+        $documentElement->removeChild($end);
+
+        if (
+            $dom->saveXML($documentElement) === '<div>' . $literalString . '</div>'
+            || self::saveHtmlWithEndTags($documentElement) === '<div>' . $literalString . '</div>'
+            || self::saveXmlWithEndTags($documentElement) === '<div>' . $literalString . '</div>'
+        ) {
+            return true;
+        }
+
+        if (RawTextElementScanner::leavesOpen($literalString)) {
+            // browsers read what follows "<iframe/>" as its text
+            return false;
+        }
+
+        // HTML that is not written as libxml would ("<a href=/a>b</a>",
+        // "<li>&#91;</li>") is closed too, when each of its tags has its
+        // pair: read as open, it would take every block that follows it
+        $tracker = new HtmlTagTracker();
+        $tracker->append($literalString);
+
+        return $tracker->mayBeClosed();
     }
 
     /**
@@ -1295,6 +1529,41 @@ class HtmlBlockFixer extends AbstractFixer implements FixerInterface
             '<$1$2/>',
             $xml,
         );
+    }
+
+    /**
+     * Serializes an element as HTML, with the end tag of its empty "li"
+     * elements: libxml < 2.14 leaves it out, so that "<li>" alone would be
+     * read as closed HTML and "<li></li>" as a tag followed by a stray end
+     * tag, which a fix would add again. An empty text node makes these
+     * versions write the end tag, as libxml >= 2.14 does.
+     */
+    private static function saveHtmlWithEndTags(\DOMElement $element): string|false
+    {
+        $document = $element->ownerDocument;
+
+        if (null === $document) {
+            return false;
+        }
+
+        $paddings = [];
+
+        if (\LIBXML_VERSION < 21400) {
+            foreach ([$element, ...iterator_to_array($element->getElementsByTagName('li'), false)] as $item) {
+                if ('li' === $item->tagName && !$item->hasChildNodes()) {
+                    $paddings[] = [$item, $item->appendChild($document->createTextNode(''))];
+                }
+            }
+        }
+
+        $html = $document->saveHTML($element);
+
+        // the DOM is left as it was found
+        foreach ($paddings as [$item, $padding]) {
+            $item->removeChild($padding);
+        }
+
+        return $html;
     }
 
     /**

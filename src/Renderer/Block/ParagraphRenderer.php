@@ -17,6 +17,8 @@ use JoliMarkdown\Node\Block\CommonmarkContainer as BlockCommonmarkContainer;
 use JoliMarkdown\Node\Inline\CommonmarkContainer;
 use JoliMarkdown\Renderer\AttributesTrait;
 use League\CommonMark\Extension\CommonMark\Node\Block\HtmlBlock;
+use League\CommonMark\Extension\CommonMark\Node\Block\ListItem;
+use League\CommonMark\Extension\CommonMark\Node\Block\ThematicBreak;
 use League\CommonMark\Node\Block\Paragraph;
 use League\CommonMark\Node\Block\TightBlockInterface;
 use League\CommonMark\Node\Inline\AbstractInline;
@@ -137,6 +139,12 @@ final class ParagraphRenderer implements NodeRendererInterface
             $block = trim($childRenderer->renderNodes([$child]), "\n");
 
             if ('' !== trim($block)) {
+                if ($child instanceof ThematicBreak && [] !== $parts && $this->isInListItem($node)) {
+                    // a list item drops the blank lines of its blocks: right under
+                    // a text, the break would be the underline of a setext heading
+                    $block = ListItemRenderer::BLANK_LINE . "\n" . $block;
+                }
+
                 $parts[] = $block;
             }
         }
@@ -176,6 +184,17 @@ final class ParagraphRenderer implements NodeRendererInterface
         }
 
         return true;
+    }
+
+    private function isInListItem(Paragraph $node): bool
+    {
+        for ($parent = $node->parent(); null !== $parent; $parent = $parent->parent()) {
+            if ($parent instanceof ListItem) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function inTightList(Paragraph $node): bool

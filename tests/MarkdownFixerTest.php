@@ -133,6 +133,40 @@ final class MarkdownFixerTest extends TestCase
     }
 
     /**
+     * The URL of an HTML link or image is read as browsers do before it is
+     * rewritten: they read a "\" as a "/", and drop the tabs, the newlines
+     * and the spaces around. Percent-encoded, these would make another URL.
+     */
+    #[DataProvider('htmlUrlProvider')]
+    public function testHtmlUrlsAreReadAsBrowsersDo(string $url, string $expectedUrl): void
+    {
+        $markdownFixer = new MarkdownFixer(environment: new Environment([
+            'joli_markdown' => ['internal_domains' => ['example.com']],
+        ]));
+        $attribute = str_replace(["\t", "\n"], ['&#9;', '&#10;'], htmlspecialchars($url));
+
+        static::assertSame(\sprintf("[a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('<a href="%s">a</a>', $attribute)));
+        static::assertSame(\sprintf("![a](%s)\n", $expectedUrl), $markdownFixer->fix(\sprintf('<img src="%s" alt="a">', $attribute)));
+    }
+
+    public static function htmlUrlProvider(): iterable
+    {
+        yield 'backslash before an "@"' => ['https://example.com\@evil.net/', '/@evil.net/'];
+        yield 'backslash before an "@", other domain' => ['https://evil.net\@example.com/', 'https://evil.net/@example.com/'];
+        yield 'backslashes after the scheme' => ['https:\\\\example.com\a\b', '/a/b'];
+        yield 'path starting with backslashes' => ['https://example.com\\\\evil.net/x', 'https://example.com//evil.net/x'];
+        yield 'path starting with a slash and a backslash' => ['https://example.com/\evil.net/x', 'https://example.com//evil.net/x'];
+        yield 'backslashes starting the URL' => ['\\\\evil.net/x', '//evil.net/x'];
+        yield 'backslash in a relative path' => ['a\b', '/a/b'];
+        yield 'backslash in the query and the fragment' => ['https://example.com/a?b\c#d\e', '/a?b%5Cc#d%5Ce'];
+        yield 'tab in the host' => ["https://exam\tple.com/a", '/a'];
+        yield 'newline in the path' => ["https://example.com/a\nb", '/ab'];
+        yield 'spaces around' => [' https://example.com/a ', '/a'];
+        yield 'space in the path' => ['https://example.com/a b', '/a%20b'];
+        yield 'backslash with a scheme that keeps it' => ['mailto:a\b@example.com', 'mailto:a%5Cb@example.com'];
+    }
+
+    /**
      * The parser only accepts UTF-8: invalid bytes must not make the fixer throw.
      * Other small inputs that used to throw are in tests/data/escaping/unexpected-inputs.
      */

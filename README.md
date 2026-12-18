@@ -171,6 +171,13 @@ This repository proposes a tool to achieve this goal, using the following overal
     - as a last resort, if at a given level of recursion we are unable to reconstitute a Markdown Node :
       - we use the `league/html-to-markdown` library to try and convert HTML into Markdown. This step is necessary to transform HTML elements into Markdown that are not supported by the correction classes we've implemented (for example, HTML tables: we don't offer a "Fixer" for the DOM element `<table>`).
       - the resulting string is returned as a new `HTMLBlock` or `HTMLInline` node, depending on the type of first-level node;
+    - some HTML is left as it is, because writing it back from the DOM would change what browsers make of it:
+      - HTML that holds a self-closed or unclosed `script`, `style`, `textarea`, `title`, `iframe`, `noembed`, `noframes`, `noscript`, `plaintext`, `xmp` or `template` element. Browsers ignore the `/` of `<script/>` or `<textarea/>`: the element stays open and what follows is its text, which closing the element would turn into markup;
+      - an `<a>` without `href` (an anchor, like `<a id="top"></a>`), which is not a link;
+      - an HTML link in the text of a Markdown link, which can not hold another link;
+    - some HTML is kept as HTML, because Markdown can not express it and the next fix would change it again:
+      - a table whose cells hold a list, a quote, a heading, a thematic break or a `pre`, and a row or a cell found outside a table: a Markdown table can not hold blocks;
+      - a `div` or a `p` with attributes and nothing to write in it (`<div class="spacer"></div>`): attributes alone would apply to the next block;
 - finally, as a last step, the new `Document` thus corrected is "rendered" as a string, which is the corrected Markdown content of the original article. For this purpose, a set of Renderer classes have been written, heavily inspired by the [wnx/commonmark-markdown-renderer library](https://github.com/stefanzweifel/commonmark-markdown-renderer).
 
 ## License

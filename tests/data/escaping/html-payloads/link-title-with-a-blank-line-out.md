@@ -1,1 +1,1 @@
-[t](/x "a  <img src=x onerror=alert(1)>")
+[t](/x "a  &lt;img src=x onerror=alert(1)&gt;")
