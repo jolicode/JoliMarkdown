@@ -17,4 +17,5 @@ use Symfony\Component\Validator\Constraint;
 class Markdown extends Constraint
 {
     public string $message = "You could fix this markdown string to rather use this syntax: \n{{ syntax }}";
+    public string $invalidMessage = 'This markdown string could not be parsed.';
 }

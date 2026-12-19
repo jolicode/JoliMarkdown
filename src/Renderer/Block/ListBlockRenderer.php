@@ -15,6 +15,7 @@ namespace JoliMarkdown\Renderer\Block;
 
 use JoliMarkdown\Renderer\AttributesTrait;
 use League\CommonMark\Extension\CommonMark\Node\Block\ListBlock;
+use League\CommonMark\Extension\CommonMark\Node\Block\ListItem;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
 use League\CommonMark\Renderer\NodeRendererInterface;
@@ -41,7 +42,8 @@ final class ListBlockRenderer implements NodeRendererInterface, ConfigurationAwa
 
         $listData = $node->getListData();
         $content = $childRenderer->renderNodes($node->children());
-        $content = array_filter(explode("\n", $content));
+        // a line "0" is content too
+        $content = array_filter(explode("\n", $content), static fn (string $line): bool => '' !== $line);
 
         if (ListBlock::TYPE_BULLET === $listData->type) {
             $content = array_map(function (string $item): string {
@@ -68,10 +70,33 @@ final class ListBlockRenderer implements NodeRendererInterface, ConfigurationAwa
                     return "{$key}. " . mb_substr($item, 17);
                 }
 
-                return "    {$item}";
+                // the following lines are indented as much as the content of the
+                // item: more would add spaces to its code, less would end it
+                return str_repeat(' ', \strlen("{$key}. ")) . $item;
             }, $content);
         }
 
+        if (!$this->isInListItem($node)) {
+            // the blank lines kept in the items, indented or quoted like their item
+            $content = array_map(
+                static fn (string $line): string => str_ends_with($line, ListItemRenderer::BLANK_LINE)
+                    ? rtrim(substr($line, 0, -\strlen(ListItemRenderer::BLANK_LINE)))
+                    : $line,
+                $content,
+            );
+        }
+
         return $this->addAttributes($node, implode("\n", $content)) . "\n";
+    }
+
+    private function isInListItem(Node $node): bool
+    {
+        for ($parent = $node->parent(); null !== $parent; $parent = $parent->parent()) {
+            if ($parent instanceof ListItem) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

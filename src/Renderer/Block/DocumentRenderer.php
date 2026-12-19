@@ -28,7 +28,13 @@ final class DocumentRenderer implements NodeRendererInterface
         Document::assertInstanceOf($node);
 
         $rendered = $childRenderer->renderNodes($node->children());
-        $rendered = (string) preg_replace("/\n\n\n+/", "\n\n", $rendered);
+
+        if ('' === trim($rendered)) {
+            // a document left empty, like an empty input
+            return '';
+        }
+
+        $rendered = (string) preg_replace("/\n\n\n+/", "\n\n", ltrim($rendered, "\n"));
 
         return (string) preg_replace("/(\n\n+$)/", "\n", $rendered);
     }

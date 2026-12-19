@@ -1,0 +1,2 @@
+> [!tip]
+> Some text.

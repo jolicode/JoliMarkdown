@@ -31,6 +31,28 @@ final class CodeRenderer implements NodeRendererInterface
     {
         Code::assertInstanceOf($node);
 
-        return $this->addAttributes($node, CodeDelimiter::span($node->getLiteral()));
+        // the backtick strings of adjacent code spans would make one: these
+        // are rendered as a single code span, up to one with attributes
+        $previous = $node->previous();
+
+        if ($previous instanceof Code && '' === $this->renderAttributes($previous)) {
+            return '';
+        }
+
+        $literal = $node->getLiteral();
+        $last = $node;
+
+        while ('' === $this->renderAttributes($last) && ($next = $last->next()) instanceof Code) {
+            $literal .= $next->getLiteral();
+            $last = $next;
+        }
+
+        if ('' === $literal) {
+            // an empty code span can not be written: its backticks would be
+            // left unmatched, and could match a following code span
+            return $this->addAttributes($last, '' === $this->renderAttributes($last) ? '' : '` `');
+        }
+
+        return $this->addAttributes($last, CodeDelimiter::span($literal));
     }
 }

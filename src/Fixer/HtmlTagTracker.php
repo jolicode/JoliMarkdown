@@ -37,12 +37,6 @@ final class HtmlTagTracker
     ];
 
     /**
-     * Elements that libxml < 2.14 serializes without an end tag when they are
-     * empty: they may be left open in a serialization.
-     */
-    private const OPTIONAL_END_TAG_ELEMENTS = ['li'];
-
-    /**
      * Elements whose content is text that libxml serializes unescaped.
      */
     private const RAW_TEXT_ELEMENTS = ['script', 'style'];
@@ -112,22 +106,11 @@ final class HtmlTagTracker
 
     /**
      * Whether the HTML appended so far might be identical to its
-     * serialization: no token is left unfinished and no element left open,
-     * except the ones that may be serialized without their end tag.
+     * serialization: no token is left unfinished and no element left open.
      */
     public function mayBeClosed(): bool
     {
-        if (self::STATE_TEXT !== $this->state || $this->position !== \strlen($this->buffer)) {
-            return false;
-        }
-
-        $optionallyClosed = 0;
-
-        foreach (self::OPTIONAL_END_TAG_ELEMENTS as $name) {
-            $optionallyClosed += $this->openCounts[$name] ?? 0;
-        }
-
-        return \count($this->stack) === $optionallyClosed;
+        return self::STATE_TEXT === $this->state && $this->position === \strlen($this->buffer) && [] === $this->stack;
     }
 
     /**

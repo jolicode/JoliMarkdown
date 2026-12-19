@@ -77,6 +77,8 @@ class Article
 }
 ```
 
+The constraint has two messages: `message`, used when the fixer would change the value (the fixed Markdown is available as `{{ syntax }}`), and `invalidMessage`, used when the fixer fails on the value, which then is never a server error.
+
 The validator runs the fixer on the value, and the time this takes grows with the size of the Markdown. When the value comes from users (a public form, an API), limit its size before it reaches the fixer. Symfony runs all the constraints of a property even when one of them fails, so wrap them in `Sequentially`, for the `Markdown` constraint to be skipped when the value is too long:
 
 ```php

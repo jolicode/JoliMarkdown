@@ -1,0 +1,1 @@
+<p>[x][y]</p><p>[y]: javascript:alert(1)</p>

@@ -1,0 +1,1 @@
+<p><a href="/x">a ] b</a>(javascript:alert(1))</p>

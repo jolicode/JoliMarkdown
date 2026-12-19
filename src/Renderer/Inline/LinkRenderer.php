@@ -16,6 +16,7 @@ namespace JoliMarkdown\Renderer\Inline;
 use JoliMarkdown\Renderer\AttributesTrait;
 use JoliMarkdown\Renderer\MarkdownEscaper;
 use League\CommonMark\Extension\CommonMark\Node\Inline\Link;
+use League\CommonMark\Extension\Footnote\Node\FootnoteRef;
 use League\CommonMark\Node\Node;
 use League\CommonMark\Renderer\ChildNodeRendererInterface;
 use League\CommonMark\Renderer\NodeRendererInterface;
@@ -36,15 +37,19 @@ final class LinkRenderer implements NodeRendererInterface, ConfigurationAwareInt
     {
         Link::assertInstanceOf($node);
 
-        $attrs = $node->data->get('attributes');
         $forbidUnsafeLinks = !$this->config->get('allow_unsafe_links');
         $alt = $childRenderer->renderNodes($node->children());
 
-        if (!($forbidUnsafeLinks && RegexHelper::isLinkPotentiallyUnsafe($node->getUrl()))) {
-            $attrs['href'] = $node->getUrl();
+        if (str_starts_with($alt, '^') && !$node->firstChild() instanceof FootnoteRef) {
+            // "[^text]" is a footnote reference, when it is defined (an
+            // inline footnote, "^[text]", must keep its caret)
+            $alt = '\\' . $alt;
         }
 
-        $href = MarkdownEscaper::linkDestination(\is_string($attrs['href'] ?? null) ? $attrs['href'] : '');
+        // never fall back to the raw "href" attribute of a link that came from
+        // HTML: it is the unsafe URL itself
+        $url = $forbidUnsafeLinks && RegexHelper::isLinkPotentiallyUnsafe($node->getUrl()) ? '' : $node->getUrl();
+        $href = MarkdownEscaper::linkDestination($url);
 
         if (($title = $this->getNativeTitle($node)) !== null) {
             $title = MarkdownEscaper::linkTitle($title);

@@ -1,6 +1,6 @@
-[t](/x "a\") <img src=x onerror=alert(1)> (\"")
+[t](/x "a\") &lt;img src=x onerror=alert(1)&gt; (\"")
 
-![alt](/image.png "a\") <img src=x onerror=alert(1)> (\"")
+![alt](/image.png "a\") &lt;img src=x onerror=alert(1)&gt; (\"")
 
 [t](/x "back\\slash &amp;amp; entity  - new line")
 

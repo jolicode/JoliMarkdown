@@ -32,7 +32,8 @@ final class HeadingRenderer implements NodeRendererInterface
 
         $level = str_repeat('#', $node->getLevel());
 
-        $content = $childRenderer->renderNodes($node->children());
+        // the lines of a setext heading: an ATX heading ends at the end of its line
+        $content = rtrim((string) preg_replace('/[ \t]*\\\\?\n[ \t]*/', ' ', $childRenderer->renderNodes($node->children())), ' ');
 
         return $this->addAttributes($node, "$level $content\n");
     }

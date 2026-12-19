@@ -1,0 +1,1 @@
+<p><strong data-x="a&#10;&#10;&lt;img src=x onerror=alert(1)&gt;">t</strong></p>

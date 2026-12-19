@@ -1,0 +1,1 @@
+<span></span><!-- --> `<img src=x onerror=alert(1)>`

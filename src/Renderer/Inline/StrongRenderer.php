@@ -40,6 +40,12 @@ final class StrongRenderer implements NodeRendererInterface, ConfigurationAwareI
         Strong::assertInstanceOf($node);
 
         $content = $childRenderer->renderNodes($node->children());
+
+        if ('' === $content) {
+            // its delimiters alone could make a thematic break or a list item
+            return '';
+        }
+
         $delimiter = $this->config->get('joli_markdown/prefer_asterisk_over_underscore') ? '**' : '__';
 
         return $this->addAttributes($node, $delimiter . $content . $delimiter);

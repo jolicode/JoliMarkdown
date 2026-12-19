@@ -1,0 +1,1 @@
+a <span>\[x](javascript:alert(1)) *b*</span> c

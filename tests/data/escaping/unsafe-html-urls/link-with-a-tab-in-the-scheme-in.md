@@ -1,0 +1,1 @@
+<p><a href="java&#9;script:alert(1)">x</a></p>

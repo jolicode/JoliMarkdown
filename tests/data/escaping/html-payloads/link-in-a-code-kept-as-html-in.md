@@ -1,0 +1,1 @@
+<p><b><code>[x](javascript:alert(1))</code></b></p>
