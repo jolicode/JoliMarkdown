@@ -19,8 +19,8 @@
         "php": ">=8.3",
         "ext-mbstring": "*",
         "lib-libxml": "*",
-        "league/commonmark": "^2.10.9",
-        "league/html-to-markdown": "^5.1",
+        "league/commonmark": "^2.11.1",
+        "league/html-to-markdown": "^5.2.7",
         "psr/log": "^3.0"
     },
     "require-dev": {
